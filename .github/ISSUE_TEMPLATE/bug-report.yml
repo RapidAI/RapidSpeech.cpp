@@ -1,0 +1,46 @@
+name: Bug report
+description: Something installed, ran or produced output incorrectly
+labels: ["bug"]
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: What were you trying to do?
+      description: The task, not the internals — e.g. "transcribe a 2h meeting recording on Windows"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Exact commands and output
+      description: Copy-paste the commands and the full error output.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `rapidspeech doctor`
+      description: If you use the pip package, paste `rapidspeech doctor` output here — it answers most environment questions at once.
+      render: shell
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      placeholder: pip package version or git commit
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      description: Helps triage (install issues get routed differently from correctness issues)
+      options:
+        - Install / build
+        - Correctness (wrong output)
+        - Performance
+        - Model download / registry
+        - Documentation
+        - Feature behavior
+    validations:
+      required: true

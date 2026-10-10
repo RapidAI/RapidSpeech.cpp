@@ -46,6 +46,12 @@ endif()
 
 set(GGML_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../ggml")
 
+# Text-to-music (YuE2-3B) arch. OFF by default: the checkpoint is ~7 GB even at
+# f16 while wasm32 caps the heap at 4 GB, so a browser/Node WASM build can only
+# carry it as dead weight. Turn it on to exercise the JS bridge's music path
+# against a small test GGUF.
+option(RS_WASM_T2M "Compile the YuE2 text-to-music arch into the WASM build" OFF)
+
 # Match the root project: some models (e.g. OmniVoice TTS) have tensor names
 # longer than ggml's default GGML_MAX_NAME=64. The standalone WASM project
 # does not inherit add_compile_definitions() from the root CMakeLists, so
@@ -103,6 +109,20 @@ set(RS_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/c_api/rs_vad.cpp
 )
 
+if (RS_WASM_T2M)
+    list(APPEND RS_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/arch/yue2.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/arch/yue2_ar.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/arch/yue2_nar.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/arch/yue2_tokenizer.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/arch/yue2_vae.cpp
+        # Only YuE2 pulls these in; keeping them inside the option keeps the
+        # default (ASR/TTS) WASM binary free of the BPE tables.
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/frontend/rs_nfc.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/frontend/tiktoken_bpe.cpp
+    )
+endif()
+
 # ── Static library ───────────────────────────────────────────
 add_library(rapidspeech-core-wasm STATIC ${RS_SOURCES})
 
@@ -156,7 +176,7 @@ target_link_options(rapidspeech-wasm PRIVATE
     -sFORCE_FILESYSTEM=1
 
     # Export the WASM entry-point functions to JS
-    -sEXPORTED_FUNCTIONS=[_rs_wasm_init,_rs_wasm_init_ex,_rs_wasm_free,_rs_wasm_push_audio,_rs_wasm_push_text,_rs_wasm_push_reference_audio,_rs_wasm_push_reference_text,_rs_wasm_process,_rs_wasm_redecode,_rs_wasm_get_text,_rs_wasm_get_audio_ptr,_rs_wasm_get_audio_len,_rs_wasm_reset,_rs_wasm_get_sample_rate,_rs_wasm_get_arch_name,_rs_wasm_is_ready,_rs_wasm_get_version,_rs_wasm_set_user_input_prompt,_rs_wasm_set_use_llm,_rs_wasm_set_ctc_precheck,_rs_wasm_asr_stream_supported,_rs_wasm_asr_stream_set_chunk_len,_rs_wasm_asr_stream_push,_rs_wasm_asr_stream_finish,_rs_wasm_asr_stream_reset,_rs_wasm_set_tts_params,_rs_wasm_set_tts_diffusion_steps,_rs_wasm_vad_init,_rs_wasm_vad_free,_rs_wasm_vad_reset,_rs_wasm_vad_set_threshold,_rs_wasm_vad_push_audio,_rs_wasm_vad_is_speech,_rs_wasm_vad_get_probability,_rs_wasm_vad_get_arch,_rs_wasm_vad_drain_segments,_rs_wasm_vad_drain_frames,_rs_wasm_kws_init,_rs_wasm_kws_free,_rs_wasm_kws_reset,_rs_wasm_kws_push_audio,_rs_wasm_kws_poll,_rs_wasm_kws_get_hits_ptr,_rs_wasm_kws_get_hits_count,_rs_wasm_kws_get_phrase_pool_ptr,_rs_wasm_kws_get_phrase_pool_len,_rs_wasm_kws_get_sample_rate,_rs_wasm_kws_get_arch_name,_malloc,_free]
+    -sEXPORTED_FUNCTIONS=[_rs_wasm_init,_rs_wasm_init_ex,_rs_wasm_free,_rs_wasm_push_audio,_rs_wasm_push_text,_rs_wasm_push_reference_audio,_rs_wasm_push_reference_text,_rs_wasm_process,_rs_wasm_redecode,_rs_wasm_get_text,_rs_wasm_get_audio_ptr,_rs_wasm_get_audio_len,_rs_wasm_reset,_rs_wasm_get_sample_rate,_rs_wasm_get_arch_name,_rs_wasm_is_ready,_rs_wasm_get_version,_rs_wasm_set_user_input_prompt,_rs_wasm_set_use_llm,_rs_wasm_set_ctc_precheck,_rs_wasm_asr_stream_supported,_rs_wasm_asr_stream_set_chunk_len,_rs_wasm_asr_stream_push,_rs_wasm_asr_stream_finish,_rs_wasm_asr_stream_reset,_rs_wasm_set_tts_params,_rs_wasm_set_tts_diffusion_steps,_rs_wasm_push_music_input,_rs_wasm_set_music_params,_rs_wasm_generate_music,_rs_wasm_get_audio_channels,_rs_wasm_vad_init,_rs_wasm_vad_free,_rs_wasm_vad_reset,_rs_wasm_vad_set_threshold,_rs_wasm_vad_push_audio,_rs_wasm_vad_is_speech,_rs_wasm_vad_get_probability,_rs_wasm_vad_get_arch,_rs_wasm_vad_drain_segments,_rs_wasm_vad_drain_frames,_rs_wasm_kws_init,_rs_wasm_kws_free,_rs_wasm_kws_reset,_rs_wasm_kws_push_audio,_rs_wasm_kws_poll,_rs_wasm_kws_get_hits_ptr,_rs_wasm_kws_get_hits_count,_rs_wasm_kws_get_phrase_pool_ptr,_rs_wasm_kws_get_phrase_pool_len,_rs_wasm_kws_get_sample_rate,_rs_wasm_kws_get_arch_name,_malloc,_free]
     -sEXPORTED_RUNTIME_METHODS=[ccall,cwrap,UTF8ToString,stringToUTF8,lengthBytesUTF8,getValue,setValue,FS,HEAPF32,HEAP32,HEAPU8,HEAPU32]
 
     # No closure compiler (easier debugging)

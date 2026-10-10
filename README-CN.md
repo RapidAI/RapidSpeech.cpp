@@ -194,6 +194,7 @@ Qwen3-ASR、Qwen3-TTS。
     [OpenVoice2](docs/openvoice2.md) · [Kokoro](docs/kokoro.md)
   - VAD — [Silero / FireRedVAD](docs/vad.md)
   - 说话人 — [CAMPPlus](docs/campplus.md)
+  - 音乐生成 — [YuE2](docs/yue2.md)（风格 + 歌词 → 48 kHz 立体声歌曲）
 - [浏览器 / WASM 示例](wasm-examples/README.md)
 - [Node.js 示例](node-api-example/README.md)
 

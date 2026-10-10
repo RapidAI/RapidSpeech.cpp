@@ -1,1 +1,37 @@
 build
+rapidspeech/_version.py
+
+# CMake FetchContent caches (OpenFST etc.)
+cmake/_deps/
+build/_deps/
+# jieba dict copied from third_party/cppjieba by setup.py (wheel data)
+rapidspeech/data/cppjieba/
+
+# Python bytecode caches
+__pycache__/
+*.pyc
+
+# Local model weights and downloads
+/models/
+
+# Python build metadata
+/.cache/
+/.eggs/
+/*.egg-info/
+
+# Editor / OS noise
+.DS_Store
+.idea/
+
+# Scratch outputs at the repo root (test audio, logs, imatrix dumps, ad-hoc gguf).
+# Anchored to the root on purpose: assets/ keeps tracked reference samples.
+/*.wav
+/*.mp3
+/*.log
+/*.dat
+/*.gguf
+
+# Deployment space clones: separate git repos (ModelScope studio / HF Space)
+# with their own remotes and credentials.
+/huggingface-space/
+/modelscope-space/

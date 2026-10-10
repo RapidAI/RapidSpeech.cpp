@@ -404,6 +404,28 @@ rs_get_qtype_for_tensor(const rs_quantize_options &opts, const std::string &name
     return tensor->type;
   };
 
+  // --- Per-prefix qtype overrides (highest priority above everything).
+  // The caller can force, e.g., all w2v_bert tensors to Q8_0 while the rest
+  // of the model follows the ftype strategy.
+  // ONLY applies to quantize-eligible weight tensors (ndim>=2, name ends in
+  // "weight", not a layer-norm) — 1D biases/norms must stay F32 or every
+  // ggml_add(bias) in the graph aborts on Metal.
+  {
+    const bool weight_like =
+        name.size() >= 6 && name.rfind("weight") == name.size() - 6;
+    const bool eligible = weight_like && ggml_n_dims(tensor) >= 2 &&
+                          name.find("_norm.weight") == std::string::npos &&
+                          name.find(".norm.weight") == std::string::npos;
+    if (eligible) {
+      for (const auto &pq : opts.prefix_qtypes) {
+        if (name.rfind(pq.first, 0) == 0) {
+          if (!ggml_is_quantized(pq.second)) return tensor->type;
+          return align_check(pq.second) ? pq.second : pick(pq.second);
+        }
+      }
+    }
+  }
+
   // --- Per-tensor type overrides (highest priority).
   // These win over the skip list, --pure, and K_M / IQ_M bumps so that the
   // caller can force a specific qtype on embed_tokens / lm_head / ctc_lo
@@ -888,9 +910,19 @@ bool rapid_speech_ggml_quantize(ggml_context *ctx, gguf_context *gguf_input,
   }
 
   // Add tensor descriptors to output context (types will be updated during
-  // quantization)
+  // quantization). Tensors matching opts.to_drop are omitted entirely.
+  auto is_dropped = [&](const std::string &name) -> bool {
+    for (const auto &s : opts.to_drop) {
+      if (std::regex_match(name, std::regex(s))) return true;
+    }
+    return false;
+  };
   for (int i = 0; i < n_tensors; ++i) {
     const std::string name = gguf_get_tensor_name(gguf_input, i);
+    if (is_dropped(name)) {
+      printf("[drop] %s\n", name.c_str());
+      continue;
+    }
     struct ggml_tensor *tensor = ggml_get_tensor(ctx, name.c_str());
     if (is_voxcpm2_packed_vae_weight(opts, name, tensor)) {
       struct ggml_tensor packed = *tensor;
@@ -933,6 +965,9 @@ bool rapid_speech_ggml_quantize(ggml_context *ctx, gguf_context *gguf_input,
 
   for (int i = 0; i < n_tensors; ++i) {
     const std::string name = gguf_get_tensor_name(gguf_input, i);
+    if (is_dropped(name)) {
+      continue;
+    }
     const size_t offset = gguf_get_tensor_offset(gguf_input, i) +
                           gguf_get_data_offset(gguf_input);
     struct ggml_tensor *tensor = ggml_get_tensor(ctx, name.c_str());

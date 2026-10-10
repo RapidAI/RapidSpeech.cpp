@@ -75,6 +75,7 @@ struct TtsArgs {
   bool emo_random = false;                      // random prototype (vector path)
   int emo_mode = -1;                            // -1 = auto from provided args
   int s2mel_steps = 0;                          // IndexTTS-2 CFM steps (0 = default)
+  float duration_factor = 1.0f;                 // IndexTTS-2.5: >1 slower, <1 faster
   float peak_norm = 0.95f;                       // peak-normalize target (0 = off)
   float gain = 1.0f;                             // extra linear gain
   int seed = 42;
@@ -146,6 +147,8 @@ static void print_usage(const char *prog) {
       << "      --emo-random         IndexTTS-2: random prototype in vector path\n"
       << "      --emo-test-dir <dir> IndexTTS-2: dump base_vec/emovec for validation\n"
       << "      --s2mel-steps <n>    IndexTTS-2: CFM diffusion steps (default 6; lower=faster)\n"
+      << "      --duration-factor <f>\n"
+      << "                          IndexTTS-2.5: speaking rate 0.5-2.0 (>1 slower, <1 faster)\n"
       << "      --peak <v>           Peak-normalize output to |v| (default 0.95; 0=off)\n"
       << "      --no-normalize       Disable peak normalization (keep raw amplitude)\n"
       << "      --gain <x>           Extra linear gain applied to output (default 1.0)\n"
@@ -229,6 +232,8 @@ static bool parse_args(int argc, char **argv, TtsArgs &args) {
       args.emo_test_dir = argv[++i];
     } else if (a == "--s2mel-steps" && i + 1 < argc) {
       args.s2mel_steps = std::stoi(argv[++i]);
+    } else if (a == "--duration-factor" && i + 1 < argc) {
+      args.duration_factor = std::stof(argv[++i]);
     } else if (a == "--no-normalize") {
       args.peak_norm = 0.0f;
     } else if (a == "--peak" && i + 1 < argc) {
@@ -255,16 +260,17 @@ static bool parse_args(int argc, char **argv, TtsArgs &args) {
 }
 
 static bool write_wav_file(const char *filename, const std::vector<float> &pcm,
-                           int sample_rate) {
+                           int sample_rate, int num_channels = 1) {
   std::ofstream file(filename, std::ios::binary);
   if (!file.is_open()) return false;
 
   int num_samples = (int)pcm.size();
-  int num_channels = 1;
   int bits_per_sample = 16;
   int byte_rate = sample_rate * num_channels * bits_per_sample / 8;
   int block_align = num_channels * bits_per_sample / 8;
-  int data_size = num_samples * block_align;
+  // pcm holds every interleaved sample, so the data chunk is exactly
+  // num_samples * 2 bytes regardless of the channel count.
+  int data_size = num_samples * (bits_per_sample / 8);
   int chunk_size = 36 + data_size;
 
   // RIFF header
@@ -390,7 +396,6 @@ int main(int argc, char **argv) {
     set_env_var("RS_INDEXTTS2_S2MEL_NSTEPS", buf);
     LOG_INFO("S2Mel CFM steps: %d", args.s2mel_steps);
   }
-
   rs_init_params_t tts_params = rs_default_params();
   tts_params.model_path = args.model_path;
   tts_params.n_threads = args.n_threads;
@@ -424,6 +429,10 @@ int main(int argc, char **argv) {
     LOG_INFO("Kokoro length_scale: %.3f", args.length_scale);
   }
   rs_set_tts_params(tts_ctx, args.instruct, effective_lang, args.seed);
+  if (args.duration_factor != 1.0f) {
+    rs_set_duration_factor(tts_ctx, args.duration_factor);
+    LOG_INFO("duration_factor: %.3f", args.duration_factor);
+  }
   int effective_steps = args.n_steps;
   if (!args.n_steps_explicit && std::strcmp(meta.arch_name, "voxcpm2") == 0) {
     effective_steps = 8;
@@ -534,25 +543,46 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  // Streaming synthesis loop
+  // YuE2 music generation uses a different API
   std::vector<float> all_pcm;
-  int ret;
+  int ret = 0;
   int chunks = 0;
-  while ((ret = rs_process(tts_ctx)) >= 0) {
+
+  if (std::string(meta.arch_name) == "yue2") {
+    LOG_INFO("Using YuE2 music generation API");
+    ret = rs_generate_music(tts_ctx);
+    if (ret != RS_OK) {
+      rs_error_info_t err = rs_get_last_error();
+      LOG_ERROR("rs_generate_music failed: %s", err.message);
+      rs_free(tts_ctx);
+      return 1;
+    }
+
+    // Get generated audio
     float *chunk = nullptr;
     int n = rs_get_audio_output(tts_ctx, &chunk);
     if (n > 0 && chunk) {
       all_pcm.insert(all_pcm.end(), chunk, chunk + n);
-      chunks++;
+      chunks = 1;
     }
-    if (ret == 0) break;
-  }
+  } else {
+    // Streaming synthesis loop for other TTS models
+    while ((ret = rs_process(tts_ctx)) >= 0) {
+      float *chunk = nullptr;
+      int n = rs_get_audio_output(tts_ctx, &chunk);
+      if (n > 0 && chunk) {
+        all_pcm.insert(all_pcm.end(), chunk, chunk + n);
+        chunks++;
+      }
+      if (ret == 0) break;
+    }
 
-  if (ret < 0) {
-    rs_error_info_t err = rs_get_last_error();
-    LOG_ERROR("TTS inference failed: %s", err.message);
-    rs_free(tts_ctx);
-    return 1;
+    if (ret < 0) {
+      rs_error_info_t err = rs_get_last_error();
+      LOG_ERROR("TTS inference failed: %s", err.message);
+      rs_free(tts_ctx);
+      return 1;
+    }
   }
 
   auto t1 = std::chrono::steady_clock::now();
@@ -603,11 +633,16 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  float audio_dur = (float)all_pcm.size() / meta.audio_sample_rate;
+  // YuE2 emits interleaved stereo; everything else is mono. GetAudioOutput
+  // only returns sample counts, so the channel count comes from the model.
+  const int n_channels = meta.audio_channels > 0 ? meta.audio_channels : 1;
+
+  float audio_dur = (float)all_pcm.size() /
+                    (meta.audio_sample_rate * (float)n_channels);
   float rtf = audio_dur > 0 ? (elapsed_ms / 1e3f) / audio_dur : 0.f;
 
-  LOG_INFO("Generated %zu samples (%.2f s) in %d chunks, %.0f ms, RTF: %.3f",
-           all_pcm.size(), audio_dur, chunks, elapsed_ms, rtf);
+  LOG_INFO("Generated %zu samples (%.2f s, %d ch) in %d chunks, %.0f ms, RTF: %.3f",
+           all_pcm.size(), audio_dur, n_channels, chunks, elapsed_ms, rtf);
 
   // Post-gain + peak normalization. IndexTTS-2 / BigVGAN output is often
   // low-amplitude (matches PyTorch level); normalize so the WAV is audible.
@@ -626,7 +661,8 @@ int main(int argc, char **argv) {
   }
 
   // Write WAV
-  if (write_wav_file(args.output_path, all_pcm, meta.audio_sample_rate)) {
+  if (write_wav_file(args.output_path, all_pcm, meta.audio_sample_rate,
+                     n_channels)) {
     LOG_INFO("Wrote: %s", args.output_path);
   } else {
     LOG_ERROR("Failed to write WAV: %s", args.output_path);

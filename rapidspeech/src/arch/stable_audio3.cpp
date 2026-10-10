@@ -496,6 +496,9 @@ bool StableAudio3Model::Load(const std::unique_ptr<rs_context_t> &ctx,
     if (!ctx || !ctx->ctx_gguf) { RS_LOG_ERR("[SA3] missing GGUF\n"); return false; }
     if (!LoadHParams(ctx->ctx_gguf)) return false;
     meta_.audio_sample_rate = hparams_.audio_sample_rate;
+    // The decoder emits interleaved stereo (hparams_.audio_channels == 2), so
+    // downstream WAV writers need the channel count from the metadata.
+    meta_.audio_channels = hparams_.audio_channels;
 
     std::map<std::string, ggml_tensor *> t;
     if (gguf_data_)

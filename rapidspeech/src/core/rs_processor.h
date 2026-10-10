@@ -189,6 +189,41 @@ public:
    */
   int GetAudioOutput(float **out_data);
 
+  // --- Music generation (YuE2) ---
+
+  /**
+   * Music generation parameters. A negative `seed` keeps the model's current
+   * (time-based) seed; the remaining fields are copied verbatim.
+   */
+  struct MusicParams {
+    int seed = -1;
+    float temperature = 1.0f;
+    float top_p = 0.95f;
+    int top_k = 100;
+    float repetition_penalty = 1.2f;
+    int max_tokens = 9000;
+    int ode_steps = 32;
+  };
+
+  /**
+   * Set music generation parameters, applied by the next GenerateMusic().
+   */
+  void SetMusicParams(const MusicParams &params);
+
+  /**
+   * Push style + lyrics for music generation (YuE2 only), bypassing the
+   * "style: ... | lyrics: ..." text format parsed by PushText().
+   * Either argument may be empty.
+   * @return 0 on success, -1 on error
+   */
+  int PushMusicText(const char *style, const char *lyrics);
+
+  /**
+   * Trigger music generation (YuE2 only).
+   * @return 0 on success, -1 on error
+   */
+  int GenerateMusic();
+
   // --- Internal API for C Bindings ---
 
   size_t GetAudioBufferSize() const { return audio_buffer_.Size(); }
@@ -227,6 +262,11 @@ private:
   std::string tts_instruct_ = "male";
   std::string tts_language_ = "English";
   int tts_seed_ = 42;
+
+  // Music (YuE2) parameters; only applied once the caller sets them, so the
+  // model's own defaults survive otherwise.
+  MusicParams music_params_;
+  bool music_params_set_ = false;
 
   // TTS state
   bool tts_encoded_ = false;

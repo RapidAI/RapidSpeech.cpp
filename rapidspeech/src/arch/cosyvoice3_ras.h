@@ -7,7 +7,7 @@
 /**
  * Repetition-Aware Sampling (RAS) for CosyVoice3 speech-token AR.
  *
- * Mirrors `cosyvoice3_tts_sample_ras` in CrispASR / the FunAudioLLM upstream:
+ * Mirrors `cosyvoice3_tts_sample_ras`   the FunAudioLLM upstream:
  *   1. softmax(logits / max(temp, 1e-6))
  *   2. truncate to top_k
  *   3. truncate to nucleus (top_p) on the surviving distribution

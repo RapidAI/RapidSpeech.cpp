@@ -1,10 +1,11 @@
 """RapidSpeech Python package.
 
 The compiled pybind11 extension (``rapidspeech.rapidspeech``) provides
-``asr_offline`` / ``tts_synthesizer`` / ``vad``. Its import is deferred
-behind a guard so that the pure-Python CLI (``rapidspeech doctor`` in
-particular) still works when the native module is broken or missing —
-that is exactly the situation ``doctor`` exists to diagnose.
+``asr_offline`` / ``tts_synthesizer`` / ``music_generator`` / ``vad``. Its
+import is deferred behind a guard so that the pure-Python CLI
+(``rapidspeech doctor`` in particular) still works when the native module is
+broken or missing — that is exactly the situation ``doctor`` exists to
+diagnose.
 """
 
 try:

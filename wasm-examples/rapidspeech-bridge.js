@@ -24,6 +24,7 @@ const RS_TASK = Object.freeze({
   TTS_OFFLINE: 2,
   TTS_ONLINE:  3,
   E2E_SPEECH_LLM: 4,
+  T2M:         5,   // text-to-music (YuE2) — requires a build with RS_WASM_T2M=ON
 });
 
 class RapidSpeechWASM {
@@ -63,6 +64,13 @@ class RapidSpeechWASM {
     this._streamReset      = module.cwrap('rs_wasm_asr_stream_reset',         'number', []);
     this._setTtsParams  = module.cwrap('rs_wasm_set_tts_params',         'number', ['string','string','number']);
     this._setTtsSteps   = module.cwrap('rs_wasm_set_tts_diffusion_steps','number', ['number']);
+
+    // ── text-to-music (YuE2) ──
+    this._pushMusicInput = module.cwrap('rs_wasm_push_music_input', 'number', ['string', 'string']);
+    this._setMusicParams = module.cwrap('rs_wasm_set_music_params', 'number',
+                                        ['number','number','number','number','number','number','number']);
+    this._generateMusic  = module.cwrap('rs_wasm_generate_music', 'number', [], { async: true });
+    this._getAudioChannels = module.cwrap('rs_wasm_get_audio_channels', 'number', []);
 
     this._getSampleRate = module.cwrap('rs_wasm_get_sample_rate', 'number', []);
     this._getArchName   = module.cwrap('rs_wasm_get_arch_name',   'string', []);
@@ -129,6 +137,15 @@ class RapidSpeechWASM {
 
   initTts(modelUrl, nThreads = 2, onProgress = null) {
     return this.init(modelUrl, RS_TASK.TTS_ONLINE, nThreads, onProgress);
+  }
+
+  /**
+   * Load a YuE2 text-to-music model. Requires a WASM build configured with
+   * -DRS_WASM_T2M=ON; note that wasm32's 4 GB heap ceiling is well below
+   * YuE2's ~7 GB f16 checkpoint, so this path is meant for small test GGUFs.
+   */
+  initMusic(modelUrl, nThreads = 2, onProgress = null) {
+    return this.init(modelUrl, RS_TASK.T2M, nThreads, onProgress);
   }
 
   free() {
@@ -278,6 +295,42 @@ class RapidSpeechWASM {
       // Yield to the event loop so playback / UI can keep up.
       await new Promise((r) => setTimeout(r, 0));
     } while (ret > 0);
+  }
+
+  // ── Text-to-music (YuE2) ───────────────────────────────────
+  /**
+   * Set music generation parameters. seed < 0 = nondeterministic
+   * (the model seeds itself from the clock).
+   */
+  setMusicParams({ seed = -1, temperature = 1.0, topP = 0.95, topK = 100,
+                   repetitionPenalty = 1.2, maxTokens = 9000,
+                   odeSteps = 32 } = {}) {
+    return this._setMusicParams(seed | 0, temperature, topP, topK | 0,
+                                repetitionPenalty, maxTokens | 0, odeSteps | 0);
+  }
+
+  /** Channels of the generated audio (2 for YuE2, 1 otherwise). */
+  getAudioChannels() { return this._ready ? this._getAudioChannels() : 1; }
+
+  /**
+   * Generate a song from a style description + lyrics. Blocks (asyncified) for
+   * the whole AR → NAR → VAE run, which can take minutes.
+   * @returns {Promise<Float32Array>} interleaved PCM; channel count is
+   *          getAudioChannels(), sample rate is `sampleRate`.
+   */
+  async generateMusic(style, lyrics = '') {
+    if (!this._ready) throw new Error('Not initialized');
+    if (this._pushMusicInput(String(style), String(lyrics)) !== 0) {
+      throw new Error('rs_wasm_push_music_input failed (not a YuE2 model?)');
+    }
+    const ret = await this._generateMusic();
+    if (ret !== 0) throw new Error('music generation failed');
+    const n = this._getAudioLen();
+    const ptr = this._getAudioPtr();
+    // Copy out of the WASM heap before anything else reuses the buffer.
+    const out = new Float32Array(n);
+    out.set(this._mod.HEAPF32.subarray(ptr / 4, ptr / 4 + n));
+    return out;
   }
 
   // ── Generic ───────────────────────────────────────────────

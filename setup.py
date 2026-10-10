@@ -57,6 +57,17 @@ def get_package_name():
 package_name = get_package_name()
 
 
+def get_install_requires():
+    requirements = ["numpy"]
+    backend = os.environ.get("RS_BACKEND", "cpu").lower()
+    if backend == "cuda" and is_linux():
+        requirements.extend([
+            "nvidia-cuda-runtime-cu11>=11.8,<12",
+            "nvidia-cublas-cu11>=11.11,<12",
+        ])
+    return requirements
+
+
 def sync_jieba_dict():
     """Copy third_party/cppjieba/dict into the package so the wheel ships
     the ZH G2P runtime data (`rapidspeech speak` needs it; the C++ runtime
@@ -122,6 +133,8 @@ class BuildExtension(build_ext):
         backend = os.environ.get("RS_BACKEND", "cpu").lower()
         if backend == "cuda":
             cmake_args += " -DRS_CUDA=ON"
+            if is_linux() and "CMAKE_CUDA_ARCHITECTURES" not in cmake_args:
+                cmake_args += " -DCMAKE_CUDA_ARCHITECTURES='75-virtual;86-real;89-virtual'"
 
         make_args = os.environ.get("RAPIDSPEECH_MAKE_ARGS", "")
         system_make_args = os.environ.get("MAKEFLAGS", "")
@@ -241,9 +254,16 @@ class BuildExtension(build_ext):
                     r = sp.run(["which", "patchelf"], capture_output=True)
                     if r.returncode == 0:
                         patchelf = r.stdout.decode().strip()
+                        runtime_rpath = "$ORIGIN"
+                        if backend == "cuda":
+                            runtime_rpath = (
+                                "$ORIGIN:"
+                                "$ORIGIN/../nvidia/cuda_runtime/lib:"
+                                "$ORIGIN/../nvidia/cublas/lib"
+                            )
                         for so_file in so_files:
                             sf = str(so_file)
-                            sp.run([patchelf, "--set-rpath", "$ORIGIN", sf],
+                            sp.run([patchelf, "--set-rpath", runtime_rpath, sf],
                                    capture_output=True)
                             for lib in ["libggml-base", "libggml-cpu", "libggml"]:
                                 sp.run([patchelf, "--replace-needed",
@@ -318,7 +338,7 @@ setuptools.setup(
         "relative_to": __file__,
     },
     setup_requires=["setuptools_scm"],
-    install_requires=["numpy"],
+    install_requires=get_install_requires(),
     author="lovemefan",
     author_email="lovemefan@outlook.com",
     packages=["rapidspeech", "rapidspeech.python"],

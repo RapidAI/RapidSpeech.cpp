@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RapidSpeech — 流式 TTS 测试</title>
+<style>
+  :root { --bg:#0f1115; --card:#171a21; --line:#262b36; --fg:#e6e9ef; --mut:#9aa4b2;
+          --acc:#4f8cff; --ok:#3ecf8e; --warn:#e0a33e; --err:#ff6b6b; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,
+         "PingFang SC","Microsoft YaHei",sans-serif; }
+  header { padding:12px 20px; border-bottom:1px solid var(--line); background:var(--card);
+           display:flex; gap:14px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:15px; margin:0; font-weight:600; }
+  header .dot { display:inline-block; width:8px; height:8px; border-radius:50%;
+                background:var(--err); margin-right:5px; vertical-align:middle; }
+  header .dot.up { background:var(--ok); }
+  main { max-width:820px; margin:0 auto; padding:18px 16px 60px;
+         display:flex; flex-direction:column; gap:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .card h2 { font-size:12px; margin:0 0 10px; color:var(--acc); font-weight:600;
+             text-transform:uppercase; letter-spacing:.05em; }
+  label { display:block; font-size:12px; color:var(--mut); margin:8px 0 3px; }
+  input[type=text], input[type=number], textarea, select {
+    width:100%; background:#0d1017; border:1px solid var(--line); color:var(--fg);
+    border-radius:7px; padding:7px 9px; font:inherit; }
+  textarea { resize:vertical; min-height:72px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; }
+  .row > div { flex:1; min-width:130px; }
+  button { background:var(--acc); color:#fff; border:0; border-radius:7px;
+           padding:9px 18px; font:inherit; font-weight:600; cursor:pointer; margin:10px 8px 0 0; }
+  button.stop { background:#2a3140; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:8px; }
+  .stat { background:#0b0e14; border:1px solid var(--line); border-radius:7px; padding:8px 10px; }
+  .stat .v { font-size:19px; font-weight:700; color:var(--ok); font-variant-numeric:tabular-nums; }
+  .stat .v.pending { color:var(--mut); }
+  .stat .k { font-size:11px; color:var(--mut); }
+  #bar { height:26px; background:#0b0e14; border:1px solid var(--line); border-radius:7px;
+         margin-top:10px; position:relative; overflow:hidden; display:flex; align-items:stretch; }
+  #bar .chunk { border-right:1px solid #0b0e14; background:var(--acc); opacity:.85;
+                animation:pop .25s ease; }
+  @keyframes pop { from { transform:scaleY(0); } to { transform:scaleY(1); } }
+  #playhead { position:absolute; top:0; bottom:0; width:2px; background:#fff; left:0; }
+  #log { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11.5px;
+         color:var(--mut); max-height:180px; overflow:auto; background:#0b0e14;
+         border:1px solid var(--line); border-radius:7px; padding:8px 10px;
+         margin-top:10px; white-space:pre-wrap; }
+  #log .t { color:var(--acc); }
+  #log .e { color:var(--err); }
+  .hint { font-size:12px; color:var(--mut); margin-top:8px; }
+  code { color:var(--acc); }
+</style>
+</head>
+<body>
+<header>
+  <h1>RapidSpeech 流式 TTS 测试</h1>
+  <div><span id="dot" class="dot"></span><span id="st" style="font-size:12px;color:var(--mut)">未连接</span></div>
+  <div style="flex:1"></div>
+  <input id="wsBase" type="text" style="width:210px" value="" placeholder="ws://127.0.0.1:8081">
+</header>
+
+<main>
+  <section class="card">
+    <h2>请求</h2>
+    <label>合成文本</label>
+    <textarea id="text">流式语音合成测试：语言模型每生成二十五个语音 token，就立刻进行一次增量声码，第一段音频不需要等整句生成完成。这句话足够长，可以观察到多个音频分块陆续到达并且无缝播放。</textarea>
+    <div class="row">
+      <div><label>端点</label>
+        <select id="endpoint">
+          <option value="/tts/stream" selected>/tts/stream（可选真流式 / 混合流式，CosyVoice3 / VoxCPM2）</option>
+          <option value="/tts/segmented">/tts/segmented（切句伪流式，任意模型）</option>
+        </select></div>
+      <div><label>language</label>
+        <select id="lang"><option>Chinese</option><option>English</option></select></div>
+      <div><label>voice / instruct（CV3 不生效，音色由服务端决定）</label>
+        <input id="voice" type="text" value="female"></div>
+    </div>
+    <div class="row">
+      <div><label>stream_mode（仅 /tts/stream）</label>
+        <select id="streamMode">
+          <option value="true">true：整段真流式</option>
+          <option value="hybrid" selected>hybrid：首句真流式 + 后续分段</option>
+          <option value="auto">auto：多段自动 hybrid</option>
+        </select></div>
+      <div><label>segment_max_chars（hybrid / auto）</label>
+        <input id="segmentMaxChars" type="number" value="80" min="16" max="512"></div>
+    </div>
+    <button id="go">合成并流式播放</button>
+    <button id="stop" class="stop" disabled>停止</button>
+    <button id="dl" class="stop" disabled>下载 WAV</button>
+    <div class="hint">先启动：<code>./build/rs-server --tts-model model.gguf --port 8080 --ws-port 8081</code>
+      （CosyVoice3 / VoxCPM2 走 <code>/tts/stream</code>；kokoro/omnivoice 请选 <code>/tts/segmented</code>）</div>
+  </section>
+
+  <section class="card">
+    <h2>延迟指标</h2>
+    <div class="stats">
+      <div class="stat"><div class="v pending" id="mFirst">—</div><div class="k">首包延迟 ms（发送→首个音频块）</div></div>
+      <div class="stat"><div class="v pending" id="mChunks">—</div><div class="k">音频块数</div></div>
+      <div class="stat"><div class="v pending" id="mAudio">—</div><div class="k">已收音频时长 s</div></div>
+      <div class="stat"><div class="v pending" id="mWall">—</div><div class="k">总耗时 s</div></div>
+      <div class="stat"><div class="v pending" id="mRtf">—</div><div class="k">RTF（耗时/音频时长）</div></div>
+      <div class="stat"><div class="v pending" id="mAhead">—</div><div class="k">缓冲领先 s（&gt;0 不卡顿）</div></div>
+    </div>
+    <div id="bar"><div id="playhead"></div></div>
+    <div class="hint">上方条带：每个色块是一个到达的音频 chunk（宽度∝时长），白线是当前播放位置。
+      真流式应看到色块在播放过程中陆续追加；伪流式则整句停顿后成段出现。</div>
+    <div id="log"></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+// WS 地址可编辑：优先用上次保存的值，否则按当前页面主机自动推断。
+// 修改后自动保存（localStorage），刷新不丢。
+const WS_KEY = "rs_tts_ws_base";
+$("wsBase").value = localStorage.getItem(WS_KEY) ||
+    "ws://" + (location.hostname || "127.0.0.1") + ":8081";
+$("wsBase").addEventListener("change", () => {
+  const v = $("wsBase").value.trim();
+  if (v) localStorage.setItem(WS_KEY, v); else localStorage.removeItem(WS_KEY);
+});
+
+let ws = null, ac = null;
+let sampleRate = 24000, playT = 0, startT = 0, firstT = 0;
+let chunks = [], totalSamples = 0, running = false, uiTimer = null;
+
+function log(msg, cls) {
+  const el = $("log");
+  const t = ((performance.now() - startT) / 1000).toFixed(3);
+  el.innerHTML += '<span class="t">[' + t + 's]</span> <span class="' + (cls||"") + '">' + msg + "</span>\n";
+  el.scrollTop = el.scrollHeight;
+}
+function setStat(id, v, ok=true) {
+  const el = $(id); el.textContent = v; el.classList.toggle("pending", !ok);
+}
+function resetUI() {
+  $("log").innerHTML = ""; $("bar").innerHTML = '<div id="playhead"></div>';
+  ["mFirst","mChunks","mAudio","mWall","mRtf","mAhead"].forEach(i => setStat(i,"—",false));
+  chunks = []; totalSamples = 0; firstT = 0;
+}
+
+// ── 流式播放：每个 PCM 块转 AudioBuffer，按时间轴无缝排队 ────────
+function playChunk(int16) {
+  if (!ac) { ac = new (window.AudioContext || window.webkitAudioContext)(); playT = 0; }
+  const f32 = new Float32Array(int16.length);
+  for (let i = 0; i < int16.length; i++) f32[i] = int16[i] / 32768;
+  const buf = ac.createBuffer(1, f32.length, sampleRate);
+  buf.getChannelData(0).set(f32);
+  const src = ac.createBufferSource();
+  src.buffer = buf; src.connect(ac.destination);
+  const now = ac.currentTime;
+  if (playT < now + 0.02) playT = now + 0.02;   // 首块或欠载：留 20ms 余量
+  src.start(playT);
+  playT += buf.duration;
+}
+
+function onAudioChunk(ab) {
+  const int16 = new Int16Array(ab);
+  if (!firstT) {
+    firstT = performance.now();
+    setStat("mFirst", Math.round(firstT - startT));
+    log("首个音频块到达 (" + int16.length + " samples)");
+  }
+  chunks.push(int16);
+  totalSamples += int16.length;
+  playChunk(int16);
+  // 条带上追加一个 chunk 色块
+  const d = document.createElement("div");
+  d.className = "chunk";
+  d.style.width = Math.max(2, int16.length / sampleRate * 40) + "px";
+  d.title = (int16.length / sampleRate).toFixed(2) + "s";
+  $("bar").appendChild(d);
+  setStat("mChunks", chunks.length);
+  setStat("mAudio", (totalSamples / sampleRate).toFixed(2));
+}
+
+function tickUI() {
+  if (!running && !ac) return;
+  const wall = (performance.now() - startT) / 1000;
+  if (running) setStat("mWall", wall.toFixed(2));
+  const audioS = totalSamples / sampleRate;
+  if (audioS > 0 && running) setStat("mRtf", (wall / audioS).toFixed(3));
+  if (ac) {
+    const ahead = playT - ac.currentTime;
+    setStat("mAhead", ahead.toFixed(2), ahead > 0);
+    const ph = document.getElementById("playhead");
+    if (ph && audioS > 0) {
+      const played = Math.min(1, Math.max(0, 1 - ahead / audioS));
+      ph.style.left = (played * $("bar").clientWidth) + "px";
+    }
+  }
+}
+
+function finish(reason) {
+  running = false;
+  $("go").disabled = false; $("stop").disabled = true;
+  $("dl").disabled = chunks.length === 0;
+  const wall = (performance.now() - startT) / 1000;
+  const audioS = totalSamples / sampleRate;
+  setStat("mWall", wall.toFixed(2));
+  if (audioS > 0) setStat("mRtf", (wall / audioS).toFixed(3));
+  log("结束（" + reason + "）：" + chunks.length + " 块 / " + audioS.toFixed(2) + "s 音频 / 总耗时 " + wall.toFixed(2) + "s", "");
+  if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+  $("dot").classList.remove("up"); $("st").textContent = "已断开";
+}
+
+$("go").onclick = () => {
+  resetUI();
+  let base = $("wsBase").value.trim().replace(/\/+$/, "");
+  if (base && !/^wss?:\/\//.test(base)) base = "ws://" + base;   // 容忍漏写协议
+  if (!base) { alert("请先填写 WS 地址，例如 ws://127.0.0.1:8081"); return; }
+  $("wsBase").value = base;
+  localStorage.setItem(WS_KEY, base);
+  const url = base + $("endpoint").value;
+  startT = performance.now(); running = true;
+  $("go").disabled = true; $("stop").disabled = false; $("dl").disabled = true;
+  if (uiTimer) clearInterval(uiTimer);
+  uiTimer = setInterval(tickUI, 100);
+
+  ws = new WebSocket(url);
+  ws.binaryType = "arraybuffer";
+  log("连接 " + url + " …");
+  ws.onopen = () => {
+    $("dot").classList.add("up"); $("st").textContent = "已连接";
+    const req = { text: $("text").value.trim(),
+                  voice: $("voice").value.trim() || "female",
+                  language: $("lang").value };
+    if ($("endpoint").value === "/tts/stream") {
+      req.stream_mode = $("streamMode").value;
+      req.segment_max_chars = Number($("segmentMaxChars").value || 80);
+    }
+    ws.send(JSON.stringify(req));
+    log("已发送合成请求 (" + req.text.length + " 字"
+        + (req.stream_mode ? ", mode=" + req.stream_mode
+        + ", max_chars=" + req.segment_max_chars : "") + ")");
+    startT = performance.now();          // 首包延迟从发出请求起算
+  };
+  ws.onmessage = ev => {
+    if (ev.data instanceof ArrayBuffer) { onAudioChunk(ev.data); return; }
+    let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+    if (m.type === "audio_info") {
+      sampleRate = m.sample_rate || 24000;
+      log("audio_info: " + sampleRate + " Hz, " + (m.format || "pcm_s16le")
+          + (m.stream_mode ? ", mode=" + m.stream_mode : "")
+          + (m.segment_max_chars ? ", max_chars=" + m.segment_max_chars : ""));
+    } else if (m.type === "final" || m.type === "done") {
+      finish("服务端 final");
+    } else if (m.type === "error") {
+      log("错误: " + (m.error || JSON.stringify(m)), "e");
+      finish("错误");
+    } else {
+      log(ev.data);
+    }
+  };
+  ws.onerror = () => log("WebSocket 错误（服务未启动？ws 端口对吗？）", "e");
+  ws.onclose = () => { if (running) finish("连接关闭"); };
+};
+
+$("stop").onclick = () => finish("手动停止");
+
+// ── 下载：把收到的所有块拼成一个 WAV ─────────────────────────
+$("dl").onclick = () => {
+  const pcm = new Int16Array(totalSamples);
+  let o = 0; chunks.forEach(c => { pcm.set(c, o); o += c.length; });
+  const buf = new ArrayBuffer(44 + pcm.length * 2);
+  const v = new DataView(buf);
+  const wr = (off, s) => { for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i)); };
+  wr(0,"RIFF"); v.setUint32(4, 36 + pcm.length*2, true); wr(8,"WAVE");
+  wr(12,"fmt "); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+  v.setUint32(24,sampleRate,true); v.setUint32(28,sampleRate*2,true);
+  v.setUint16(32,2,true); v.setUint16(34,16,true);
+  wr(36,"data"); v.setUint32(40,pcm.length*2,true);
+  new Int16Array(buf,44).set(pcm);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([buf], {type:"audio/wav"}));
+  a.download = "tts-stream.wav"; a.click();
+};
+</script>
+</body>
+</html>

@@ -144,6 +144,26 @@ public:
   // Flush: pad with silence and process the tail.
   bool FinishStream(XASRState &state, ggml_backend_sched_t sched);
 
+  // ---- ISpeechModel streaming interface (unified with R2T2) ----
+  bool SupportsStreaming() const override { return true; }
+  void SetStreamChunkLenMs(int ms) override {
+    // X-ASR chunks are fbank frames (10 ms each); rs-asr-online exposes
+    // --chunk-len in frames, so the C API keeps that unit. ms is ignored
+    // for X-ASR — SetChunkLen() is the real control.
+    (void)ms;
+  }
+  int PushAudioStream(const float *pcm, size_t n_samples, RSState &state,
+                      ggml_backend_sched_t sched) override {
+    auto &st = static_cast<XASRState &>(state);
+    const size_t before = st.tokens.size();
+    if (!EncodeStreamingChunk(pcm, n_samples, st, sched)) return -1;
+    return st.tokens.size() != before ? 1 : 0;
+  }
+  bool FinishStream(RSState &state, ggml_backend_sched_t sched) override {
+    auto &st = static_cast<XASRState &>(state);
+    return FinishStream(st, sched);
+  }
+
   int total_layers() const {
     int n = 0;
     for (int x : hp_.num_layers) n += x;

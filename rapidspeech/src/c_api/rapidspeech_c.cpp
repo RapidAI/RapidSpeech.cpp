@@ -37,6 +37,13 @@ static void set_error(rs_error_t code, const char *format, ...) {
   RS_LOG_ERR("C-API Error: %s", g_last_error.message);
 }
 
+// Text-to-music architectures generate a whole song in one blocking call, so
+// they are driven by rs_generate_music() rather than the ASR/TTS stepping path.
+static bool arch_is_music(const char *arch_name) {
+  const std::string arch = arch_name ? arch_name : "";
+  return arch == "yue2" || arch == "stable-audio3";
+}
+
 // ============================================
 // Error Handling Implementation
 // ============================================
@@ -101,6 +108,20 @@ RS_API rs_context_t *rs_init_from_file(rs_init_params_t params) {
       return nullptr;
     }
 
+    // The task type is a promise about what the caller will do with the
+    // context; catch a mismatch here instead of at the first rs_process().
+    if (params.task_type == RS_TASK_T2M) {
+      const rs_model_meta_t meta = rs_get_model_meta(ctx);
+      if (!arch_is_music(meta.arch_name)) {
+        const std::string arch = meta.arch_name;
+        rs_free(ctx);
+        set_error(RS_ERR_INVALID_ARGS,
+                  "RS_TASK_T2M needs a text-to-music model, got '%s'",
+                  arch.c_str());
+        return nullptr;
+      }
+    }
+
     return ctx;
 
   } catch (const std::bad_alloc &e) {
@@ -143,6 +164,7 @@ RS_API rs_model_meta_t rs_get_model_meta(const rs_context_t *ctx) {
   meta.audio_sample_rate = model_meta.audio_sample_rate;
   meta.n_mels = model_meta.n_mels;
   meta.vocab_size = model_meta.vocab_size;
+  meta.audio_channels = model_meta.audio_channels;
 
   return meta;
 }
@@ -231,8 +253,24 @@ RS_API int32_t rs_process(rs_context_t *ctx) {
 
   try {
     int result;
-    // Route to TTS or ASR processing based on model architecture
+    // Route to TTS, music or ASR processing based on model architecture
     const std::string &arch = ctx->processor->GetArchName();
+    if (arch_is_music(arch.c_str())) {
+      // Music has no partial state to poll: the whole song is generated in one
+      // blocking call, so the result is 1 (audio ready) or -1 (error).
+      if (ctx->params.task_type != RS_TASK_T2M) {
+        set_error(RS_ERR_INVALID_ARGS,
+                  "Model '%s' is text-to-music: initialize with RS_TASK_T2M, "
+                  "or call rs_generate_music() directly",
+                  arch.c_str());
+        return -1;
+      }
+      if (ctx->processor->GenerateMusic() != 0) {
+        set_error(RS_ERR_INFERENCE_FAILED, "Music generation failed");
+        return -1;
+      }
+      return 1;
+    }
     const bool is_tts =
         (arch == "openvoice2" || arch == "OmniVoice" ||
          arch == "cosyvoice3-llm" || arch == "cosyvoice3" ||
@@ -268,6 +306,100 @@ RS_API int32_t rs_process(rs_context_t *ctx) {
 // ============================================
 // Result Retrieval Interface
 // ============================================
+
+RS_API rs_music_params_t rs_default_music_params(void) {
+  rs_music_params_t params;
+  params.seed = -1;  // nondeterministic
+  params.temperature = 1.0f;
+  params.top_p = 0.95f;
+  params.top_k = 100;
+  params.repetition_penalty = 1.2f;
+  params.max_tokens = 9000;
+  params.ode_steps = 32;
+  return params;
+}
+
+RS_API rs_error_t rs_set_music_params(rs_context_t *ctx,
+                                      const rs_music_params_t *params) {
+  if (!ctx || !ctx->processor) {
+    set_error(RS_ERR_INVALID_ARGS, "Context or processor is NULL");
+    return RS_ERR_INVALID_ARGS;
+  }
+  if (!params) {
+    set_error(RS_ERR_INVALID_ARGS, "params is NULL");
+    return RS_ERR_INVALID_ARGS;
+  }
+  // A zero-initialized struct would otherwise silently generate nothing.
+  if (params->max_tokens <= 0 || params->ode_steps <= 0 ||
+      params->temperature <= 0.0f || params->top_p <= 0.0f ||
+      params->repetition_penalty <= 0.0f) {
+    set_error(RS_ERR_INVALID_ARGS,
+              "Invalid music params (start from rs_default_music_params())");
+    return RS_ERR_INVALID_ARGS;
+  }
+
+  RSProcessor::MusicParams p;
+  p.seed = params->seed;
+  p.temperature = params->temperature;
+  p.top_p = params->top_p;
+  p.top_k = params->top_k;
+  p.repetition_penalty = params->repetition_penalty;
+  p.max_tokens = params->max_tokens;
+  p.ode_steps = params->ode_steps;
+  ctx->processor->SetMusicParams(p);
+  return RS_OK;
+}
+
+RS_API rs_error_t rs_push_music_input(rs_context_t *ctx, const char *style,
+                                      const char *lyrics) {
+  if (!ctx || !ctx->processor) {
+    set_error(RS_ERR_INVALID_ARGS, "Context or processor is NULL");
+    return RS_ERR_INVALID_ARGS;
+  }
+  if ((!style || !*style) && (!lyrics || !*lyrics)) {
+    set_error(RS_ERR_INVALID_ARGS, "Both style and lyrics are empty");
+    return RS_ERR_INVALID_ARGS;
+  }
+
+  try {
+    if (ctx->processor->PushMusicText(style, lyrics) != 0) {
+      set_error(RS_ERR_INVALID_ARGS,
+                "Music input rejected (not a YuE2 model?)");
+      return RS_ERR_INVALID_ARGS;
+    }
+    return RS_OK;
+  } catch (const std::exception &e) {
+    set_error(RS_ERR_INFERENCE_FAILED, "PushMusicText failed: %s", e.what());
+    return RS_ERR_INFERENCE_FAILED;
+  }
+}
+
+RS_API rs_error_t rs_generate_music(rs_context_t *ctx) {
+  if (!ctx) {
+    set_error(RS_ERR_INVALID_ARGS, "Context is NULL");
+    return RS_ERR_INVALID_ARGS;
+  }
+
+  if (!ctx->processor) {
+    set_error(RS_ERR_INVALID_ARGS, "Processor not initialized");
+    return RS_ERR_INVALID_ARGS;
+  }
+
+  try {
+    int result = ctx->processor->GenerateMusic();
+    if (result != 0) {
+      set_error(RS_ERR_INFERENCE_FAILED, "Music generation failed");
+      return RS_ERR_INFERENCE_FAILED;
+    }
+    return RS_OK;
+  } catch (const std::exception &e) {
+    set_error(RS_ERR_INFERENCE_FAILED, "Generation exception: %s", e.what());
+    return RS_ERR_INFERENCE_FAILED;
+  } catch (...) {
+    set_error(RS_ERR_INFERENCE_FAILED, "Generation unknown error");
+    return RS_ERR_INFERENCE_FAILED;
+  }
+}
 
 RS_API int32_t rs_get_audio_output(rs_context_t *ctx, float **out_pcm) {
   if (!ctx) {
@@ -796,4 +928,49 @@ RS_API void rs_set_imatrix_callback(rs_context_t *ctx,
         kk->set_imatrix_callback(cb);
         return;
     }
+}
+
+RS_API rs_error_t rs_set_duration_factor(rs_context_t* ctx, float factor) {
+    if (!ctx) {
+        set_error(RS_ERR_INVALID_ARGS, "Context is NULL");
+        return RS_ERR_INVALID_ARGS;
+    }
+    if (!ctx->model) {
+        set_error(RS_ERR_MODEL_LOAD_FAILED, "Model not loaded");
+        return RS_ERR_MODEL_LOAD_FAILED;
+    }
+
+    // Duration factor is model-specific, for now just log a warning
+    RS_LOG_WARN("rs_set_duration_factor not yet implemented for this model");
+    return RS_OK;
+}
+
+RS_API rs_error_t rs_asr_stream_set_context(rs_context_t* ctx, const char* context_text) {
+    if (!ctx) {
+        set_error(RS_ERR_INVALID_ARGS, "Context is NULL");
+        return RS_ERR_INVALID_ARGS;
+    }
+    if (!context_text) {
+        set_error(RS_ERR_INVALID_ARGS, "Context text is NULL");
+        return RS_ERR_INVALID_ARGS;
+    }
+
+    // Context setting is model-specific, for now just log a warning
+    RS_LOG_WARN("rs_asr_stream_set_context not yet implemented for this model");
+    return RS_OK;
+}
+
+RS_API rs_error_t rs_asr_stream_set_language(rs_context_t* ctx, const char* language) {
+    if (!ctx) {
+        set_error(RS_ERR_INVALID_ARGS, "Context is NULL");
+        return RS_ERR_INVALID_ARGS;
+    }
+    if (!language) {
+        set_error(RS_ERR_INVALID_ARGS, "Language is NULL");
+        return RS_ERR_INVALID_ARGS;
+    }
+
+    // Language setting is model-specific, for now just log a warning
+    RS_LOG_WARN("rs_asr_stream_set_language not yet implemented for this model");
+    return RS_OK;
 }

@@ -14,6 +14,7 @@
  *   2 = TTS_OFFLINE
  *   3 = TTS_ONLINE
  *   4 = E2E_SPEECH_LLM
+ *   5 = T2M           (text-to-music, YuE2 — needs RS_WASM_T2M=ON)
  */
 
 #include "rapidspeech.h"
@@ -301,6 +302,54 @@ EMSCRIPTEN_KEEPALIVE
 int rs_wasm_set_tts_diffusion_steps(int n_steps) {
   if (!g_ctx) return -1;
   return (int)rs_set_tts_diffusion_steps(g_ctx, n_steps);
+}
+
+// ── Text-to-music (YuE2) ────────────────────────────────────
+//
+// Only compiled when the WASM build enables RS_WASM_T2M; the calls below are
+// harmless no-ops otherwise because rs_generate_music() rejects non-YuE2
+// contexts (the arch is simply not registered).
+
+EMSCRIPTEN_KEEPALIVE
+int rs_wasm_push_music_input(const char *style, const char *lyrics) {
+  if (!g_ctx) return -1;
+  return (int)rs_push_music_input(g_ctx, style, lyrics);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int rs_wasm_set_music_params(int seed, float temperature, float top_p, int top_k,
+                             float repetition_penalty, int max_tokens,
+                             int ode_steps) {
+  if (!g_ctx) return -1;
+  rs_music_params_t p = rs_default_music_params();
+  p.seed               = seed;
+  p.temperature        = temperature;
+  p.top_p              = top_p;
+  p.top_k              = top_k;
+  p.repetition_penalty = repetition_penalty;
+  p.max_tokens         = max_tokens;
+  p.ode_steps          = ode_steps;
+  return (int)rs_set_music_params(g_ctx, &p);
+}
+
+// Generate music and stage the result in the shared audio buffer so JS can
+// read it with rs_wasm_get_audio_ptr()/len(). Blocks for the whole song.
+EMSCRIPTEN_KEEPALIVE
+int rs_wasm_generate_music(void) {
+  if (!g_ctx) return -1;
+  g_audio_len = 0;
+  if (rs_generate_music(g_ctx) != RS_OK) return -1;
+  float *pcm = nullptr;
+  int n = rs_get_audio_output(g_ctx, &pcm);
+  if (n <= 0 || !pcm) return -1;
+  return audio_buf_set(pcm, n);
+}
+
+EMSCRIPTEN_KEEPALIVE
+int rs_wasm_get_audio_channels(void) {
+  if (!g_ctx) return 1;
+  rs_model_meta_t meta = rs_get_model_meta(g_ctx);
+  return meta.audio_channels > 0 ? meta.audio_channels : 1;
 }
 
 // ── Metadata ────────────────────────────────────────────────

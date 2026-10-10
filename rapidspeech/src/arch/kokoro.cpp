@@ -1,4 +1,4 @@
-// kokoro.cpp — merged TU: ISpeechModel adapter + CrispASR-port engine
+// kokoro.cpp — merged TU: ISpeechModel adapter
 //
 // This file is the result of mechanically concatenating:
 //   * kokoro_core_activation.h  (namespace core_act)
@@ -545,7 +545,6 @@ static inline ggml_tensor* lstm_bidir(ggml_context* ctx, ggml_cgraph* gf, ggml_t
 
 namespace core_attn {
 
-// PLAN #60e: KV cache dtype selection from `CRISPASR_KV_QUANT`.
 //
 // Default returns `GGML_TYPE_F16` so any backend that calls this in
 // its `*_kv_init` is bit-identical to legacy behaviour until the user
@@ -5784,7 +5783,7 @@ static float* kokoro_synthesize_from_ids(struct kokoro_context* ctx, const int32
 // BEGIN kokoro.cpp (ISpeechModel adapter)
 // ======================================================================
 
-// kokoro.cpp — ISpeechModel adapter for the CrispASR-port Kokoro engine.
+// kokoro.cpp — ISpeechModel adapter for the  Kokoro engine.
 //
 // This file is intentionally thin: all model logic lives in
 // kokoro_engine.cpp (a near-verbatim port of CrispASR src/kokoro.cpp).

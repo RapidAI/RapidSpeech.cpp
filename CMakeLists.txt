@@ -231,8 +231,15 @@ set(RS_SOURCES
         rapidspeech/src/arch/indextts2.cpp
         rapidspeech/src/arch/indextts2_gpt.cpp
         rapidspeech/src/arch/indextts2_s2mel.cpp
+        rapidspeech/src/arch/yue2.h
+        rapidspeech/src/arch/yue2.cpp
+        rapidspeech/src/arch/yue2_ar.cpp
+        rapidspeech/src/arch/yue2_nar.cpp
+        rapidspeech/src/arch/yue2_tokenizer.cpp
+        rapidspeech/src/arch/yue2_vae.cpp
         rapidspeech/src/arch/indextts2_bigvgan.cpp
         rapidspeech/src/arch/indextts2_tokenizer.cpp
+        rapidspeech/src/arch/indextts2_codec.cpp
         rapidspeech/src/arch/indextts2_qwen_emo.cpp
         rapidspeech/src/arch/campplus.cpp
         rapidspeech/src/arch/w2v_bert.h
@@ -242,12 +249,18 @@ set(RS_SOURCES
         rapidspeech/src/arch/bert.cpp
         rapidspeech/src/arch/bert.h
         rapidspeech/src/frontend/text_frontend.cpp
+        rapidspeech/src/frontend/rs_nfc.h
+        rapidspeech/src/frontend/rs_nfc.cpp
+        rapidspeech/src/frontend/tiktoken_bpe.h
+        rapidspeech/src/frontend/tiktoken_bpe.cpp
         rapidspeech/src/frontend/whisper_mel.h
         rapidspeech/src/frontend/whisper_mel.cpp
         rapidspeech/src/frontend/seamless_mel.h
         rapidspeech/src/frontend/seamless_mel.cpp
         rapidspeech/src/arch/qwen3_asr.h
         rapidspeech/src/arch/qwen3_asr.cpp
+        rapidspeech/src/arch/r2t2.h
+        rapidspeech/src/arch/r2t2.cpp
         rapidspeech/src/arch/moss_transcribe.h
         rapidspeech/src/arch/moss_transcribe.cpp
         rapidspeech/src/utils/rs_wav.cpp
@@ -592,6 +605,14 @@ if (RS_BUILD_CLI)
             examples/tts/rs-tts-offline.cpp
     )
 
+    add_executable(rs-yue2-test
+            examples/tts/rs-yue2-test.cpp
+    )
+
+    add_executable(rs-ttm-offline
+            examples/ttm/rs-ttm-offline.cpp
+    )
+
     add_executable(rs-tts-online
             examples/tts/rs-tts-online.cpp
     )
@@ -623,6 +644,8 @@ if (RS_BUILD_CLI)
             rs-asr-vad-online
             rs-asr-online
             rs-tts-offline
+            rs-yue2-test
+            rs-ttm-offline
             rs-tts-online
             rs-tts-split
             rs-quantize
@@ -653,6 +676,8 @@ if (RS_BUILD_CLI)
     target_link_libraries(rs-asr-vad-online  PRIVATE rapidspeech-core ggml Threads::Threads)
     target_link_libraries(rs-asr-online PRIVATE rapidspeech-core ggml Threads::Threads)
     target_link_libraries(rs-tts-offline PRIVATE rapidspeech-core ggml)
+    target_link_libraries(rs-yue2-test PRIVATE rapidspeech-core ggml)
+    target_link_libraries(rs-ttm-offline PRIVATE rapidspeech-core ggml)
     target_link_libraries(rs-tts-online  PRIVATE rapidspeech-core ggml Threads::Threads)
     target_link_libraries(rs-tts-split   PRIVATE rapidspeech-core ggml)
     target_link_libraries(rs-quantize PRIVATE ggml)
@@ -717,6 +742,13 @@ if (RS_BUILD_CLI)
         ${GGML_PATH}/src
     )
     target_include_directories(rs-tts-offline PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/rapidspeech/src/utils
+        ${CMAKE_CURRENT_SOURCE_DIR}/rapidspeech/src
+        ${GGML_PATH}/include
+        ${GGML_PATH}/src
+    )
+    target_include_directories(rs-ttm-offline PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}/rapidspeech/src/utils
         ${CMAKE_CURRENT_SOURCE_DIR}/rapidspeech/src

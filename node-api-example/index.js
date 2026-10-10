@@ -35,7 +35,7 @@ const ASR_VAD_SR = 16000; // VAD always runs at 16 kHz
 // ── CLI Argument Parsing ────────────────────────────────────
 function parseArgs(argv) {
   const args = {
-    mode: null,         // 'asr' | 'tts'
+    mode: null,         // 'asr' | 'tts' | 'ttm'
     model: null,
     wav: null,
     text: null,
@@ -54,6 +54,17 @@ function parseArgs(argv) {
     nSteps: 32,
     refWav: null,
     refText: null,
+    // ttm (text-to-music)
+    style: 'melodic instrumental',
+    lyrics: '',
+    lyricsFile: null,
+    odeSteps: 32,
+    maxTokens: 9000,
+    temperature: 1.0,
+    topP: 0.95,
+    topK: 100,
+    repPenalty: 1.2,
+    peakNorm: 0.0,
     help: false,
   };
 
@@ -81,11 +92,32 @@ function parseArgs(argv) {
       case '--n-steps':             args.nSteps = parseInt(argv[++i], 10); break;
       case '--ref':                 args.refWav = argv[++i]; break;
       case '--ref-text':            args.refText = argv[++i]; break;
+      // ttm (text-to-music)
+      case '-s': case '--style':    args.style = argv[++i]; break;
+      case '-l': case '--lyrics':   args.lyrics = argv[++i]; break;
+      case '--lyrics-file':         args.lyricsFile = argv[++i]; break;
+      case '--ode-steps':           args.odeSteps = parseInt(argv[++i], 10); break;
+      case '--max-tokens':          args.maxTokens = parseInt(argv[++i], 10); break;
+      case '--temperature':         args.temperature = parseFloat(argv[++i]); break;
+      case '--top-p':               args.topP = parseFloat(argv[++i]); break;
+      case '--top-k':               args.topK = parseInt(argv[++i], 10); break;
+      case '--rep-penalty':         args.repPenalty = parseFloat(argv[++i]); break;
+      case '--peak-norm':           args.peakNorm = parseFloat(argv[++i]); break;
       case '-h': case '--help':     args.help = true; break;
       default:
         console.error(`Unknown argument: ${argv[i]}`); args.help = true; break;
     }
   }
+
+  if (args.lyricsFile) {
+    if (!fs.existsSync(args.lyricsFile)) {
+      console.error(`Lyrics file not found: ${args.lyricsFile}`);
+      args.help = true;
+      return args;
+    }
+    args.lyrics = fs.readFileSync(args.lyricsFile, 'utf8');
+  }
+
   return args;
 }
 
@@ -96,6 +128,7 @@ RapidSpeech Node.js API Example (WASM-based, ASR + TTS)
 Usage:
   node index.js asr -m <model.gguf> -w <audio.wav> [options]
   node index.js tts -m <model.gguf> -t "text"    [options]
+  node index.js ttm -m <model.gguf> -l "lyrics"  [options]
 
 ASR options:
   -w, --wav <path>          Input WAV file (any sample rate; downstream model decides)
@@ -118,6 +151,20 @@ TTS options:
   --n-steps <n>             Diffusion steps     (default: 32)
   --ref <path>              Reference WAV for voice cloning
   --ref-text <text>         Transcript of the reference audio
+
+TTM options (text-to-music, YuE2 — needs a WASM build with -DRS_WASM_T2M=ON):
+  -s, --style <text>        Music style (default: "melodic instrumental")
+  -l, --lyrics <text>       Song lyrics (or --lyrics-file)
+  --lyrics-file <path>      Read lyrics from a UTF-8 text file
+  -o, --output <path>       Output WAV file (default: out.wav)
+  --seed <n>                Random seed (-1 = nondeterministic)
+  --ode-steps <n>           NAR flow-matching steps (default: 32)
+  --max-tokens <n>          Max AR tokens for the ABC score (default: 9000)
+  --temperature <f>         AR sampling temperature (default: 1.0)
+  --top-p <f>               AR nucleus sampling (default: 0.95)
+  --top-k <n>               AR top-k sampling (default: 100)
+  --rep-penalty <f>         AR repetition penalty (default: 1.2)
+  --peak-norm <f>           Peak-normalize the output to <f> (0 = off)
 
 Common:
   -m, --model <path>        GGUF model path
@@ -197,10 +244,11 @@ function fmtTime(s) {
   return `${String(m).padStart(2, '0')}:${sec.toFixed(2).padStart(5, '0')}`;
 }
 
-// ── WAV writer (16-bit mono PCM) ────────────────────────────
-function writeWavMono16(filePath, pcm, sampleRate) {
+// ── WAV writer (16-bit PCM, N channels) ─────────────────────
+function writeWav16(filePath, pcm, sampleRate, channels = 1) {
   const numSamples = pcm.length;
-  const byteRate   = sampleRate * 2;
+  const blockAlign = channels * 2;
+  const byteRate   = sampleRate * blockAlign;
   const dataSize   = numSamples * 2;
   const buf = Buffer.alloc(44 + dataSize);
   buf.write('RIFF', 0);
@@ -209,10 +257,10 @@ function writeWavMono16(filePath, pcm, sampleRate) {
   buf.write('fmt ', 12);
   buf.writeUInt32LE(16, 16);
   buf.writeUInt16LE(1,  20);    // PCM
-  buf.writeUInt16LE(1,  22);    // mono
+  buf.writeUInt16LE(channels, 22);
   buf.writeUInt32LE(sampleRate, 24);
   buf.writeUInt32LE(byteRate,   28);
-  buf.writeUInt16LE(2,  32);    // block align
+  buf.writeUInt16LE(blockAlign, 32);
   buf.writeUInt16LE(16, 34);    // bits/sample
   buf.write('data', 36);
   buf.writeUInt32LE(dataSize, 40);
@@ -410,7 +458,56 @@ async function runTts(args) {
   const rtf = elapsed / Math.max(duration, 1e-9);
   console.log(`Output:  ${pcm.length} samples @ ${rs.sampleRate} Hz (${duration.toFixed(2)}s, elapsed=${elapsed.toFixed(2)}s, RTF=${rtf.toFixed(3)})`);
 
-  writeWavMono16(args.output, pcm, rs.sampleRate);
+  writeWav16(args.output, pcm, rs.sampleRate, 1);
+  console.log(`Wrote    ${args.output}`);
+
+  rs.free();
+}
+
+// ── TTM (text-to-music, YuE2) runner ────────────────────────
+async function runTtm(args) {
+  const mod = await loadWasmModule();
+  const rs  = new RapidSpeechWASM(mod);
+
+  const modelData = fs.readFileSync(args.model);
+  await rs.initMusic(modelData, args.threads);
+  const channels = rs.getAudioChannels();
+  console.log(`Arch:    ${rs.archName}  SR=${rs.sampleRate} Hz  ch=${channels}  version=${rs.version}`);
+
+  rs.setMusicParams({
+    seed: args.seed,
+    temperature: args.temperature,
+    topP: args.topP,
+    topK: args.topK,
+    repetitionPenalty: args.repPenalty,
+    maxTokens: args.maxTokens,
+    odeSteps: args.odeSteps,
+  });
+  console.log(`Params:  seed=${args.seed} odeSteps=${args.odeSteps} maxTokens=${args.maxTokens}`);
+  console.log(`Style:   ${JSON.stringify(args.style)}`);
+  console.log(`Lyrics:  ${JSON.stringify(args.lyrics)}`);
+
+  const t0 = performance.now();
+  const pcm = await rs.generateMusic(args.style, args.lyrics);
+  const elapsed = (performance.now() - t0) / 1000;
+
+  let out = pcm;
+  if (args.peakNorm > 0) {
+    let peak = 0;
+    for (let i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
+    if (peak > 1e-6) {
+      const scale = args.peakNorm / peak;
+      out = new Float32Array(out.length);
+      for (let i = 0; i < out.length; i++) out[i] = pcm[i] * scale;
+      console.log(`Peak:    ${peak.toFixed(4)} → ${args.peakNorm} (gain ${scale.toFixed(2)}x)`);
+    }
+  }
+
+  const duration = out.length / channels / rs.sampleRate;
+  const rtf = elapsed / Math.max(duration, 1e-9);
+  console.log(`Output:  ${out.length} samples @ ${rs.sampleRate} Hz (${duration.toFixed(2)}s, elapsed=${elapsed.toFixed(2)}s, RTF=${rtf.toFixed(3)})`);
+
+  writeWav16(args.output, out, rs.sampleRate, channels);
   console.log(`Wrote    ${args.output}`);
 
   rs.free();
@@ -422,7 +519,8 @@ async function main() {
 
   if (args.help || !args.mode || !args.model
       || (args.mode === 'asr' && !args.wav)
-      || (args.mode === 'tts' && !args.text)) {
+      || (args.mode === 'tts' && !args.text)
+      || (args.mode === 'ttm' && !args.lyrics)) {
     if (!args.help) console.error('Error: missing required arguments.\n');
     showHelp();
     process.exit(args.help ? 0 : 1);
@@ -442,6 +540,7 @@ async function main() {
   console.log('=== RapidSpeech Node.js API Example ===\n');
   if (args.mode === 'asr')      await runAsr(args);
   else if (args.mode === 'tts') await runTts(args);
+  else if (args.mode === 'ttm') await runTtm(args);
   else { console.error(`Unknown mode: ${args.mode}`); showHelp(); process.exit(1); }
 
   console.log('Done.');

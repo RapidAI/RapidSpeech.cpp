@@ -16,7 +16,9 @@
 #include "arch/w2v_bert.h"
 #include "core/rs_context.h"
 #include "frontend/seamless_mel.h"
+#include "frontend/wetext_normalizer.h"
 #include "gguf.h"
+#include "utils/rs_data_paths.h"
 #include "utils/rs_log.h"
 #include "utils/rs_wav.h"
 #ifdef RS_USE_METAL_BIGVGAN
@@ -26,6 +28,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cctype>
 #include <cmath>
 #include <regex>
 #include <sstream>
@@ -97,6 +100,9 @@ Model::~Model() {
 // Load: bind every `indextts2.*` tensor by name
 // ---------------------------------------------------------------------------
 bool Model::LoadHParamsFromGGUF(gguf_context *g) {
+    // Version detect: general.version == "2.5" (or enhanced_codec tensors).
+    hp_.is_v2_5 = (gguf_str_or(g, "general.version", "2.0") == "2.5");
+
     hp_.n_layer       = gguf_u32_or(g, "indextts2.gpt.n_layer",       hp_.n_layer);
     hp_.n_embd        = gguf_u32_or(g, "indextts2.gpt.n_embd",        hp_.n_embd);
     hp_.n_head        = gguf_u32_or(g, "indextts2.gpt.n_head",        hp_.n_head);
@@ -132,6 +138,16 @@ bool Model::LoadHParamsFromGGUF(gguf_context *g) {
     hp_.sc_vocab        = gguf_u32_or(g, "indextts2.semantic_codec.vocab",        hp_.sc_vocab);
     hp_.sc_hidden       = gguf_u32_or(g, "indextts2.semantic_codec.hidden",       hp_.sc_hidden);
     hp_.sc_codebook_dim = gguf_u32_or(g, "indextts2.semantic_codec.codebook_dim", hp_.sc_codebook_dim);
+
+    // 2.5 extras
+    hp_.lang_vocab     = gguf_u32_or(g, "indextts2.gpt.lang_vocab", 108);
+    hp_.lang_fallback  = gguf_u32_or(g, "indextts2.gpt.lang_fallback", 106);
+    hp_.codec_vocos_layers = gguf_u32_or(g, "indextts2.semantic_codec.num_layers",
+                                         hp_.codec_vocos_layers);
+    hp_.codec_vocos_dim    = gguf_u32_or(g, "indextts2.semantic_codec.vocos_dim",
+                                         hp_.codec_vocos_dim);
+    hp_.codec_vocos_ff     = gguf_u32_or(g, "indextts2.semantic_codec.intermediate",
+                                         hp_.codec_vocos_ff);
 
     meta_.vocab_size = hp_.text_vocab;
     meta_.audio_sample_rate = hp_.bigvgan_sr;
@@ -208,6 +224,15 @@ bool Model::LoadGPT(struct ggml_context *gguf_data) {
         if (key == "emo_layer.weight")    { emo_layer_w_    = t; n_bound++; continue; }
         if (key == "emo_layer.bias")      { emo_layer_b_    = t; n_bound++; continue; }
         if (key == "speed_emb.weight")    { speed_emb_w_    = t; n_bound++; continue; }
+        // IndexTTS-2.5: campplus-style speaker projection + language embedding.
+        if (key == "spk_emb_proj.weight") { spk_emb_proj_w_ = t; n_bound++; continue; }
+        if (key == "spk_emb_proj.bias")   { spk_emb_proj_b_ = t; n_bound++; continue; }
+        if (key == "lang_embedding.weight") {
+            lang_emb_w_ = t;
+            hp_.lang_vocab = (int)t->ne[1];
+            n_bound++;
+            continue;
+        }
 
         // GPT-2 transformer body lives under "gpt.h.<L>...".
         if (key.rfind("gpt.h.", 0) == 0) {
@@ -363,6 +388,26 @@ bool Model::LoadW2VBert(struct ggml_context *gguf_data, gguf_context *ctx_gguf,
     return true;
 }
 
+bool Model::LoadEnhancedCodec(struct ggml_context *gguf_data) {
+    const std::string prefix = "indextts2.enhanced_codec.";
+    int n = 0;
+    for (ggml_tensor *t = ggml_get_first_tensor(gguf_data); t != nullptr;
+         t = ggml_get_next_tensor(gguf_data, t)) {
+        const std::string name = ggml_get_name(t);
+        if (name.rfind(prefix, 0) != 0) continue;
+        enc_codec_.tensors[name.substr(prefix.size())] = t;
+        ++n;
+    }
+    if (n == 0) {
+        RS_LOG_INFO("[indextts2] no enhanced_codec tensors (2.0 checkpoint)");
+        return true;
+    }
+    hp_.is_v2_5 = true;
+    RS_LOG_INFO("[indextts2] enhanced_codec bound %d tensors (IndexTTS-2.5)",
+                n);
+    return true;
+}
+
 bool Model::LoadStaticMatrices(struct ggml_context *gguf_data) {
     for (ggml_tensor *t = ggml_get_first_tensor(gguf_data); t != nullptr;
          t = ggml_get_next_tensor(gguf_data, t)) {
@@ -383,7 +428,14 @@ bool Model::Load(const std::unique_ptr<rs_context_t> &ctx,
 
     if (!LoadGPT(ctx->gguf_data))            return false;
     if (!LoadS2Mel(ctx->gguf_data))          return false;
-    if (!LoadSemanticCodec(ctx->gguf_data, ctx->ctx_gguf, backend)) return false;
+    if (!LoadEnhancedCodec(ctx->gguf_data))  return false;
+    if (hp_.is_v2_5) {
+        // 2.5: EnhancedCodec (codec.pth) replaces the MaskGCT semantic codec.
+        RS_LOG_INFO("[indextts2] IndexTTS-2.5 checkpoint detected — "
+                    "semantic_codec (MaskGCT) load skipped");
+    } else if (!LoadSemanticCodec(ctx->gguf_data, ctx->ctx_gguf, backend)) {
+        return false;
+    }
     if (!LoadCampplus(ctx->gguf_data, ctx->ctx_gguf, backend)) return false;
     if (!LoadW2VBert(ctx->gguf_data, ctx->ctx_gguf, backend)) return false;
     LoadStaticMatrices(ctx->gguf_data);
@@ -391,27 +443,37 @@ bool Model::Load(const std::unique_ptr<rs_context_t> &ctx,
     // Tokenizer vocab + scores live in GGUF metadata (convert script emits
     // them via sentencepiece-py). Falls back to byte-level encoding if absent.
     {
-        int64_t k_tok = gguf_find_key(ctx->ctx_gguf, "tokenizer.ggml.tokens");
-        int64_t k_sco = gguf_find_key(ctx->ctx_gguf, "tokenizer.ggml.scores");
-        if (k_tok >= 0) {
-            const int64_t n = gguf_get_arr_n(ctx->ctx_gguf, k_tok);
-            std::vector<std::string> tokens;
-            tokens.reserve((size_t)n);
-            for (int64_t i = 0; i < n; ++i)
-                tokens.emplace_back(gguf_get_arr_str(ctx->ctx_gguf, k_tok, i));
-            std::vector<float> scores;
-            if (k_sco >= 0) {
-                const float *sd = (const float *)gguf_get_arr_data(
-                    ctx->ctx_gguf, k_sco);
-                const int64_t ns = gguf_get_arr_n(ctx->ctx_gguf, k_sco);
-                scores.assign(sd, sd + ns);
+        if (hp_.is_v2_5) {
+            if (tiktok_.load_from_gguf(ctx->ctx_gguf)) {
+                RS_LOG_INFO("[indextts2] tokenizer: tiktoken %d vocab loaded "
+                            "from GGUF", (int)tiktok_.n_vocab);
+            } else {
+                RS_LOG_WARN("[indextts2] tiktoken KVs missing from 2.5 GGUF — "
+                            "falling back to byte-level encoding");
             }
-            bpe_.load_from_vocab(std::move(tokens), std::move(scores));
-            RS_LOG_INFO("[indextts2] tokenizer: %zu pieces loaded from GGUF",
-                        bpe_.id_to_token.size());
         } else {
-            RS_LOG_WARN("[indextts2] tokenizer.ggml.tokens not in GGUF — "
-                        "falling back to byte-level encoding");
+            int64_t k_tok = gguf_find_key(ctx->ctx_gguf, "tokenizer.ggml.tokens");
+            int64_t k_sco = gguf_find_key(ctx->ctx_gguf, "tokenizer.ggml.scores");
+            if (k_tok >= 0) {
+                const int64_t n = gguf_get_arr_n(ctx->ctx_gguf, k_tok);
+                std::vector<std::string> tokens;
+                tokens.reserve((size_t)n);
+                for (int64_t i = 0; i < n; ++i)
+                    tokens.emplace_back(gguf_get_arr_str(ctx->ctx_gguf, k_tok, i));
+                std::vector<float> scores;
+                if (k_sco >= 0) {
+                    const float *sd = (const float *)gguf_get_arr_data(
+                        ctx->ctx_gguf, k_sco);
+                    const int64_t ns = gguf_get_arr_n(ctx->ctx_gguf, k_sco);
+                    scores.assign(sd, sd + ns);
+                }
+                bpe_.load_from_vocab(std::move(tokens), std::move(scores));
+                RS_LOG_INFO("[indextts2] tokenizer: %zu pieces loaded from GGUF",
+                            bpe_.id_to_token.size());
+            } else {
+                RS_LOG_WARN("[indextts2] tokenizer.ggml.tokens not in GGUF — "
+                            "falling back to byte-level encoding");
+            }
         }
     }
 
@@ -438,7 +500,241 @@ bool Model::PushText(RSState &state, const char *text,
     if (text)    s.text_in   = text;
     if (language) s.language = language;
     if (instruct) s.instruct = instruct;
-    // Real BPE encoding lands with the forward CL.
+
+    if (hp_.is_v2_5) {
+        // ---- IndexTTS-2.5: whisper-style tiktoken + lang embedding ----
+        // Upstream: text = clean_pattern(text); lowercase for ja/zh/en,
+        // uppercase for es; apply_pronunciation_annotations (Kana stays,
+        // <word|reading> → <|SPECIAL_TOKEN_1|>/<|SPECIAL_TOKEN_2|> wrapped
+        // uppercase reading); tokenizer.encode('<|lang|> ' + text) then
+        // append stop_text_token(1).
+        //
+        // Full parity needs wetext TN + TextNormalizer + ja G2P — the
+        // deterministic parts (punct map, casing, pronunciation annotations)
+        // are implemented here; wetext/normalize + ja_g2p are TODO gaps
+        // (documented below).
+        std::string lang = s.language;
+        for (char &c : lang) c = (char)std::tolower((unsigned char)c);
+        // Language prefix token id = LANGUAGE_DICT index (order fixed in the
+        // converter; unknown → "common").
+        static const char *kLangs[] = {
+            "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl",
+            "ca", "nl", "ar", "sv", "it", "id", "hi", "fi", "vi", "he", "uk",
+            "el", "ms", "cs", "ro", "da", "hu", "ta", "no", "th", "ur", "hr",
+            "bg", "lt", "la", "mi", "ml", "cy", "sk", "te", "fa", "lv", "bn",
+            "sr", "az", "sl", "kn", "et", "mk", "br", "eu", "is", "hy", "ne",
+            "mn", "bs", "kk", "sq", "sw", "gl", "mr", "pa", "si", "km", "sn",
+            "yo", "so", "af", "oc", "ka", "be", "tg", "sd", "gu", "am", "yi",
+            "lo", "uz", "fo", "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my",
+            "bo", "tl", "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su",
+            "yue", "minnan", "wuyu", "dialect", "zh/en", "en/zh", "common",
+        };
+        int idx = (int)hp_.lang_fallback; // "common"
+        for (int i = 0; i < (int)(sizeof(kLangs) / sizeof(kLangs[0])); ++i) {
+            if (lang == kLangs[i]) { idx = i; break; }
+        }
+        s.lang_idx = idx;
+
+        // clean_pattern: CJK punct → ASCII (same map as 2.0 preprocess, plus
+        // the ASCII extras from TextNormalizer.char_rep_map).
+        std::string t = s.text_in;
+        for (size_t i = 0; i < t.size();) {
+            uint32_t cp = 0;
+            int n = 0;
+            {
+                unsigned char c = (unsigned char)t[i];
+                if (c < 0x80) { cp = c; n = 1; }
+                else if ((c & 0xE0) == 0xC0) {
+                    cp = ((uint32_t)(c & 0x1F) << 6) | (uint32_t)((unsigned char)t[i + 1] & 0x3F);
+                    n = 2;
+                } else if ((c & 0xF0) == 0xE0) {
+                    cp = ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)((unsigned char)t[i + 1] & 0x3F) << 6) |
+                         (uint32_t)((unsigned char)t[i + 2] & 0x3F);
+                    n = 3;
+                } else if ((c & 0xF8) == 0xF0) {
+                    cp = ((uint32_t)(c & 0x07) << 18) | ((uint32_t)((unsigned char)t[i + 1] & 0x3F) << 12) |
+                         ((uint32_t)((unsigned char)t[i + 2] & 0x3F) << 6) | (uint32_t)((unsigned char)t[i + 3] & 0x3F);
+                    n = 4;
+                } else { cp = '?'; n = 1; }
+            }
+            uint32_t r = 0;
+            switch (cp) {
+            case 0xFF1A: case 0xFF1B: case 0xFF0C: case 0x3001: r = ','; break;
+            case 0x3002: r = '.'; break;
+            case 0xFF01: r = '!'; break;
+            case 0xFF1F: r = '?'; break;
+            case 0x00B7: case 0x2014: case 0xFF5E: r = '-'; break;
+            case 0x201C: case 0x201D: case 0x2018: case 0x2019:
+            case 0x300C: case 0x300D: case 0xFF08: case 0xFF09:
+            case 0x300A: case 0x300B: case 0x3010: case 0x3011: r = '\''; break;
+            default: r = cp; break;
+            }
+            // ASCII replacements
+            if (r == ';' || r == ':') r = ',';
+            if (r == '"') r = '\'';
+            if (r == '(' || r == ')') r = '\'';
+            if (r == '[' || r == ']') r = '\'';
+            if (r == '~') r = '-';
+            if (r == '\n') r = ' ';
+            // Re-encode.
+            std::string repl;
+            if (r < 0x80) repl += (char)r;
+            else if (r < 0x800) { repl += (char)(0xC0 | (r >> 6)); repl += (char)(0x80 | (r & 0x3F)); }
+            else if (r < 0x10000) {
+                repl += (char)(0xE0 | (r >> 12));
+                repl += (char)(0x80 | ((r >> 6) & 0x3F));
+                repl += (char)(0x80 | (r & 0x3F));
+            } else {
+                repl += (char)(0xF0 | (r >> 18));
+                repl += (char)(0x80 | ((r >> 12) & 0x3F));
+                repl += (char)(0x80 | ((r >> 6) & 0x3F));
+                repl += (char)(0x80 | (r & 0x3F));
+            }
+            t.replace(i, (size_t)n, repl);
+            i += repl.size();
+        }
+        // Multi-char clean_pattern alternatives: "..." ",,," "，，，" "……" → "…".
+        {
+            static const char *from[] = {"...", ",,,", "\xE3\x80\x82\xE3\x80\x82\xE3\x80\x82",
+                                         "\xEF\xBC\x8C\xEF\xBC\x8C\xEF\xBC\x8C",
+                                         "\xE2\x80\xA6\xE2\x80\xA6"};
+            static const char *kEllipsis = "\xE2\x80\xA6"; // …
+            for (const char *f : from) {
+                size_t pos = 0;
+                while ((pos = t.find(f, pos)) != std::string::npos) {
+                    t.replace(pos, strlen(f), kEllipsis);
+                    pos += strlen(kEllipsis);
+                }
+            }
+        }
+
+        // Optional WeTextProcessing TN (zh/en; default on, RS_WETEXT=0 to
+        // disable). Pass-through if the FST data is missing. Mirrors the
+        // openvoice2/kokoro hookup; upstream uses wetext on mac/windows and
+        // tn on linux — both are the same WeText rule set.
+        if (lang == "zh" || lang == "zhen" || lang == "en") {
+            bool tn_disabled = false;
+            if (const char *e = std::getenv("RS_WETEXT"))
+                tn_disabled = (e[0] == '0');
+            if (!tn_disabled) {
+                if (!tn_) tn_ = std::make_unique<rs::WeTextNormalizer>();
+                if (!tn_->IsLoaded()) {
+                    std::vector<std::string> tried_wt;
+                    std::string wt_dir = rs::find_data_dir(
+                        "wetext", "RS_WETEXT_DATA_DIR", &tried_wt);
+                    if (wt_dir.empty()) {
+                        std::string joined;
+                        for (auto &p : tried_wt) { joined += "\n    "; joined += p; }
+                        RS_LOG_WARN("[indextts2] WeText data not found (TN "
+                                    "disabled). Searched:%s", joined.c_str());
+                    } else {
+                        tn_->Load(wt_dir + "/zh_tn_tagger.fst",
+                                  wt_dir + "/zh_tn_verbalizer.fst");
+                    }
+                }
+                t = tn_->Normalize(t);
+            }
+        }
+
+        // Language casing: ja/zh/en → lowercase; es → uppercase.
+        if (lang == "ja" || lang == "zh" || lang == "zhen" || lang == "en") {
+            // Lowercase ASCII only outside special brackets (mirrors python
+            // .lower() — CJK unaffected; tiktoken pat handles the rest).
+            bool in_special = false;
+            for (size_t i = 0; i < t.size(); ++i) {
+                char c = t[i];
+                if (c == '<' && i + 1 < t.size() && t[i + 1] == '|') { in_special = true; ++i; continue; }
+                if (in_special && c == '|' && i + 1 < t.size() && t[i + 1] == '>') { in_special = false; ++i; continue; }
+                if (!in_special && c >= 'A' && c <= 'Z') t[i] = (char)(c + 32);
+            }
+        }
+        if (lang == "es") {
+            bool in_special = false;
+            for (size_t i = 0; i < t.size(); ++i) {
+                char c = t[i];
+                if (c == '<' && i + 1 < t.size() && t[i + 1] == '|') { in_special = true; ++i; continue; }
+                if (in_special && c == '|' && i + 1 < t.size() && t[i + 1] == '>') { in_special = false; ++i; continue; }
+                if (!in_special && c >= 'a' && c <= 'z') t[i] = (char)(c - 32);
+            }
+        }
+
+        // apply_pronunciation_annotations: <word|reading> →
+
+        // apply_pronunciation_annotations: <word|reading> →
+        //   Kana reading → " <reading> "
+        //   word has CJK → <|SPECIAL_TOKEN_2|>READING<|SPECIAL_TOKEN_2|>
+        //   else        → <|SPECIAL_TOKEN_1|>READING<|SPECIAL_TOKEN_1|>
+        {
+            std::string out;
+            out.reserve(t.size() + 16);
+            size_t pos = 0;
+            while (pos < t.size()) {
+                size_t lt = t.find('<', pos);
+                if (lt == std::string::npos) { out.append(t, pos, std::string::npos); break; }
+                out.append(t, pos, lt - pos);
+                size_t bar = t.find('|', lt + 1);
+                size_t gt = t.find('>', bar == std::string::npos ? lt : bar + 1);
+                if (bar == std::string::npos || gt == std::string::npos) {
+                    out += t[lt];
+                    pos = lt + 1;
+                    continue;
+                }
+                const std::string word = t.substr(lt + 1, bar - lt - 1);
+                std::string reading = t.substr(bar + 1, gt - bar - 1);
+                for (char &c : reading)
+                    if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+                // Kana check (Hiragana/Katakana).
+                bool is_kana = !reading.empty();
+                for (unsigned char c : reading) {
+                    if (!((c >= 0xE3 && c < 0xF0) ||
+                          (c >= 0xEF && c < 0xF0))) { is_kana = false; break; }
+                }
+                bool has_cjk = false;
+                for (unsigned char c : word) {
+                    if (c >= 0xE4 && c <= 0xE9) { has_cjk = true; break; }
+                }
+                if (is_kana) {
+                    out += ' ';
+                    out += reading;
+                    out += ' ';
+                } else {
+                    const char *tok = has_cjk ? "SPECIAL_TOKEN_2" : "SPECIAL_TOKEN_1";
+                    out += "<|";
+                    out += tok;
+                    out += "|>";
+                    out += reading;
+                    out += "<|";
+                    out += tok;
+                    out += "|>";
+                }
+                pos = gt + 1;
+            }
+            t = out;
+        }
+
+        // Encode: <|lang|> + " " + text.
+        std::string full = "<|" + lang + "|> " + t;
+        s.text_token_ids = tiktok_.encode(full);
+        // stop_text_token(1) appended (upstream F.pad(toks, (0, 1), value=1)).
+        s.text_token_ids.push_back(1);
+
+        {
+            std::ostringstream oss;
+            const size_t n_show = std::min<size_t>(s.text_token_ids.size(), 32);
+            for (size_t i = 0; i < n_show; ++i) {
+                if (i) oss << ",";
+                oss << s.text_token_ids[i];
+            }
+            if (s.text_token_ids.size() > n_show) oss << ",...";
+            RS_LOG_INFO("[indextts2] text tokens (2.5, lang=%s idx=%d): n=%zu "
+                        "ids=[%s]",
+                        lang.c_str(), idx, s.text_token_ids.size(),
+                        oss.str().c_str());
+        }
+        return true;
+    }
+
+    // ---- IndexTTS-2.0 path: sentencepiece-unigram BPE ----
     s.text_token_ids = bpe_.encode(s.text_in);
     {
         std::ostringstream oss;
@@ -452,6 +748,13 @@ bool Model::PushText(RSState &state, const char *text,
                     s.text_token_ids.size(), oss.str().c_str());
     }
     return true;
+}
+
+void Model::SetDurationFactor(float factor) {
+    // Applied in Decode (state may not exist yet when the C API is called —
+    // same flow as SetSeed).
+    duration_factor_ = std::max(0.1f, std::min(10.0f, factor));
+    RS_LOG_INFO("[indextts2] duration_factor = %.3f", duration_factor_);
 }
 
 bool Model::PushReferenceAudio(RSState &state, const float *samples,
@@ -529,7 +832,15 @@ bool Model::ComputeScHidden(const float *pcm16, int n16,
     out.clear();
     T_out = 0;
     if (cond_out) cond_out->clear();
-    if (!(w2v_bert_model_ && semantic_codec_model_ && w2v_mean_ && w2v_std_)) {
+    if (!(w2v_bert_model_ && w2v_mean_ && w2v_std_)) {
+        return false;
+    }
+    // 2.5 path: only the normalized W2V-BERT hidden is needed (the speaker
+    // conditioning is campplus-style and the codec runs on the AR codes, not
+    // on the reference). 2.0 also needs the MaskGCT quantized output.
+    if (hp_.is_v2_5 && !semantic_codec_model_) {
+        // expected — 2.5 GGUF has no MaskGCT tensors.
+    } else if (!semantic_codec_model_) {
         return false;
     }
     const std::string dump_dir = prod_dump_dir();
@@ -572,7 +883,15 @@ bool Model::ComputeScHidden(const float *pcm16, int n16,
     // Perceiver conditioning + get_emovec consume upstream (NOT S_ref).
     if (cond_out) *cond_out = hidden17;
 
-    // Step 4: Semantic codec quantize.
+    // Step 4: Semantic codec quantize (2.0 only; 2.5 leaves `out` empty — the
+    // AR codes come from the GPT and the codec only runs at S2Mel time). T_out
+    // still carries the frame count so spk_cond_emb consumers (ResolveEmotion,
+    // RunS2Mel25 prompt) can validate sizes against T_sc.
+    if (hp_.is_v2_5) {
+        T_out = T_fbank;
+        out.clear();
+        return true;
+    }
     out.resize((size_t)T_fbank * D);
     if (!semantic_codec_model_->Forward(hidden17.data(), T_fbank,
                                          out.data(), nullptr, sched)) {
@@ -1020,6 +1339,11 @@ bool Model::Encode(const std::vector<float> &input_frames, RSState &state,
 
 bool Model::Decode(RSState &state, ggml_backend_sched_t sched) {
     auto &s = static_cast<State &>(state);
+    // Apply any pending SetDurationFactor (C API may be called before state
+    // creation).
+    if (duration_factor_ != 1.0f) {
+        s.duration_factor = duration_factor_;
+    }
 
     // GPT prefill smoke path (env var): bypass everything and feed a saved
     // inputs_embeds.npy through the GPT-2 prefill graph, dumping
@@ -1220,6 +1544,35 @@ bool Model::Decode(RSState &state, ggml_backend_sched_t sched) {
         return true;
     }
 
+    // Tiktoken smoke path (env var RS_INDEXTTS2_TOK_TEST_DIR): loads
+    // ref_<i>.txt from the dir, encodes it, and dumps enc_<i>.i32 so
+    // scripts/compare can diff against the upstream tiktoken reference.
+    if (const char *dir_c = std::getenv("RS_INDEXTTS2_TOK_TEST_DIR")) {
+        std::string dir = dir_c;
+        if (!dir.empty() && dir.back() != '/') dir.push_back('/');
+        for (int i = 0; i < 16; ++i) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "ref_%d.txt", i);
+            FILE *f = std::fopen((dir + name).c_str(), "rb");
+            if (!f) continue;
+            std::fseek(f, 0, SEEK_END);
+            const long sz = std::ftell(f);
+            std::fseek(f, 0, SEEK_SET);
+            std::string txt((size_t)sz, '\0');
+            std::fread(&txt[0], 1, (size_t)sz, f);
+            std::fclose(f);
+            std::vector<int32_t> ids = tiktok_.encode(txt);
+            std::snprintf(name, sizeof(name), "enc_%d.i32", i);
+            FILE *o = std::fopen((dir + name).c_str(), "wb");
+            if (o) {
+                std::fwrite(ids.data(), sizeof(int32_t), ids.size(), o);
+                std::fclose(o);
+            }
+            RS_LOG_INFO("[tok-smoke] %s: %zu tokens", name, ids.size());
+        }
+        return true;
+    }
+
     // 1. AR: produce mel codes (and, eventually, lm_latent).
     //
     // Optional bring-up: when RS_INDEXTTS2_SC_HIDDEN_NPY points to a
@@ -1283,9 +1636,69 @@ bool Model::Decode(RSState &state, ggml_backend_sched_t sched) {
         return false;
     }
 
+    // Parity override: replace the sampled AR codes with the PyTorch dump
+    // (RS_INDEXTTS2_CODES_OVERRIDE=<dir>/codes.npy → int32 LE).
+    if (const char *dir_c = std::getenv("RS_INDEXTTS2_CODES_OVERRIDE")) {
+        std::string path = dir_c;
+        if (!path.empty() && path.back() != '/') path.push_back('/');
+        path += "codes.npy";
+        FILE *f = std::fopen(path.c_str(), "rb");
+        if (!f) {
+            RS_LOG_WARN("[indextts2] codes override: open failed: %s",
+                        path.c_str());
+        } else {
+            char magic[10];
+            bool ok = (std::fread(magic, 1, 10, f) == 10 &&
+                       std::memcmp(magic, "\x93NUMPY", 6) == 0);
+            uint16_t hlen = ok ? (uint8_t)magic[8] | ((uint8_t)magic[9] << 8) : 0;
+            std::vector<char> hdr(hlen);
+            if (ok) ok = (std::fread(hdr.data(), 1, hlen, f) == hlen);
+            if (ok) {
+                std::string hs(hdr.begin(), hdr.end());
+                if (hs.find("'<i4'") == std::string::npos) {
+                    RS_LOG_WARN("[indextts2] codes override: must be int32");
+                    ok = false;
+                } else {
+                    size_t shp = hs.find("'shape':");
+                    size_t lp  = hs.find('(', shp);
+                    int n_tok = 0;
+                    std::sscanf(hs.c_str() + lp + 1, "%d", &n_tok);
+                    s.mel_codes.assign((size_t)n_tok, 0);
+                    ok = (std::fread(s.mel_codes.data(), sizeof(int32_t),
+                                     (size_t)n_tok, f) == (size_t)n_tok);
+                    if (ok)
+                        RS_LOG_INFO("[indextts2] codes override: %d codes from %s",
+                                    n_tok, path.c_str());
+                    // Re-dump so downstream dumps reflect the override.
+                    if (ok) {
+                        const char *pd = std::getenv("RS_INDEXTTS2_DUMP_PROD_DIR");
+                        if (pd) {
+                            std::string dir = pd;
+                            if (!dir.empty() && dir.back() != '/') dir.push_back('/');
+                            FILE *o = std::fopen((dir + "codes.i32").c_str(), "wb");
+                            if (o) {
+                                std::fwrite(s.mel_codes.data(), sizeof(int32_t),
+                                            s.mel_codes.size(), o);
+                                std::fclose(o);
+                            }
+                        }
+                    }
+                }
+            }
+            std::fclose(f);
+        }
+    }
+
     // 2. S2Mel: lm_latent + semantic codes → mel-spectrogram through
     //    the real CFM Euler solver and DiT/WaveNet estimator.
-    if (!RunS2Mel(s, sched)) {
+    //    IndexTTS-2.5: codec.decode(codes) → length_regulator(×1.72×factor)
+    //    → CFM(25 steps) — no lm_latent second pass.
+    if (hp_.is_v2_5) {
+        if (!RunS2Mel25(s, sched)) {
+            RS_LOG_ERR("[indextts2] Decode: RunS2Mel25 failed");
+            return false;
+        }
+    } else if (!RunS2Mel(s, sched)) {
         RS_LOG_ERR("[indextts2] Decode: RunS2Mel failed");
         return false;
     }

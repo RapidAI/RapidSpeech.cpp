@@ -21,6 +21,10 @@ struct RSModelMeta {
   int audio_sample_rate = 16000;
   int n_mels = 80;
   int vocab_size = 0;
+  // Channels per frame of the model's audio *output* (TTS/music). 1 = mono,
+  // 2 = interleaved stereo (YuE2 music). Frontends that consume raw PCM from
+  // the C API need this to size the WAV header correctly.
+  int audio_channels = 1;
   // When true, RSProcessor skips its built-in fbank pipeline and passes raw
   // PCM directly to model->Encode() as `input_frames`. Models such as
   // Qwen3-ASR run their own Whisper-style mel extractor instead of the
@@ -104,6 +108,51 @@ public:
     (void)hotwords;
   }
 
+  // --- True streaming ASR interface ---
+  // Drive the model's chunked encoder + continuous decoder directly,
+  // bypassing the Encode/Decode Process() cadence. X-ASR (Zipformer2
+  // transducer) and R2T2 (Qwen3-ASR LSP) override these; everything else
+  // inherits the no-op defaults and SupportsStreaming() == false.
+
+  // True if the model has a chunked streaming path.
+  virtual bool SupportsStreaming() const { return false; }
+
+  // Recommended streaming chunk length in fbank frames (10 ms each) for
+  // real-time (mic) use. X-ASR: 32 (320 ms). R2T2: 160 (1.6 s) — short
+  // chunks make its per-chunk decode outrun real time and degrade quality.
+  virtual int RecommendedStreamChunkFrames() const { return 32; }
+
+  // Set the streaming chunk length in milliseconds (80..2000 for R2T2,
+  // multiples of 160 for X-ASR). Call before the first push.
+  virtual void SetStreamChunkLenMs(int ms) { (void)ms; }
+
+  // Push PCM ([-1,1] @ 16 kHz); processes all complete chunks and extends
+  // the running hypothesis (see GetTranscription). Returns:
+  //   1 = new text emitted, 0 = no new text, -1 = error.
+  virtual int PushAudioStream(const float *pcm, size_t n_samples,
+                              RSState &state, ggml_backend_sched_t sched) {
+    (void)pcm; (void)n_samples; (void)state; (void)sched; return -1;
+  }
+
+  // Flush the tail so trailing speech is emitted. Returns false on error.
+  virtual bool FinishStream(RSState &state, ggml_backend_sched_t sched) {
+    (void)state; (void)sched; return false;
+  }
+
+  // Streaming language hint (R2T2 only; e.g. "Chinese"). Default no-op.
+  virtual void SetStreamLanguage(const std::string &lang) { (void)lang; }
+
+  // Streaming context / hotword hint (R2T2 only). Default no-op.
+  virtual void SetStreamContext(const std::string &context) {
+    (void)context;
+  }
+
+  // Cap the accumulated audio kept in streaming state (seconds). Beyond the
+  // cap the oldest audio is dropped — safe because the LSP-stable committed
+  // text prefix is carried in the prompt — bounding per-chunk encoder cost
+  // for long real-time sessions (R2T2 only). Default no-op.
+  virtual void SetStreamMaxAudioS(float seconds) { (void)seconds; }
+
   // --- TTS interface (default no-ops; overridden by TTS models) ---
 
   virtual bool PushText(RSState &state, const char *text,
@@ -165,6 +214,9 @@ public:
 
   // Set number of MaskGIT diffusion steps (OmniVoice TTS only). Default 32.
   virtual void SetDiffusionSteps(int n_steps) { (void)n_steps; }
+
+  // Set speaking rate (IndexTTS-2.5 duration_factor: >1 slower, <1 faster).
+  virtual void SetDurationFactor(float factor) { (void)factor; }
 
   // Set RNG seed for sampling-based TTS models. Default no-op; CosyVoice3LM
   // overrides this to seed its RAS sampler. Called by RSProcessor before

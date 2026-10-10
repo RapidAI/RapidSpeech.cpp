@@ -1,15 +1,17 @@
-// rs-asr-online — true chunked streaming ASR (X-ASR Zipformer2 transducer).
+// rs-asr-online — true chunked streaming ASR (X-ASR, R2T2).
 //
 // Unlike rs-asr-vad-online (VAD segmentation + per-segment offline decode),
-// this drives the model's chunked encoder with per-layer left-context caches:
-// audio goes in as fixed chunks, partial text comes out with sub-second
-// latency, and the transducer hypothesis is continuous across chunks.
+// this drives the model's chunked encoder with per-layer left-context caches
+// (X-ASR) or LSP prefix rollback (R2T2): audio goes in as fixed chunks,
+// partial text comes out with sub-second latency, and the transcription is
+// continuous across chunks. All streaming goes through the unified C API
+// (rs_asr_stream_*) shared with the language bindings.
 //
 // Usage:
 //   rs-asr-online -m xasr.gguf -w audio.wav [--chunk-len 32] [--fast]
 //   rs-asr-online -m xasr.gguf --mic [--chunk-len 32]
+//   rs-asr-online -m r2t2.gguf -w audio.wav [--chunk-len 160] [--language Chinese]
 
-#include "arch/xasr.h"
 #include "core/rs_context.h"
 #include "rapidspeech.h"
 #include "utils/rs_log.h"
@@ -212,6 +214,8 @@ int main(int argc_raw, char **argv_raw) {
   int chunk_len = 32; // fbank frames (10 ms each) => 320 ms
   int n_threads = 4;
   bool use_gpu = true;
+  const char *language = nullptr;  // R2T2: forced language hint
+  const char *context = nullptr;   // R2T2: system-prompt context hint
 
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "-m") && i + 1 < argc) model_path = argv[++i];
@@ -224,10 +228,15 @@ int main(int argc_raw, char **argv_raw) {
     else if (!strcmp(argv[i], "-t") && i + 1 < argc)
       n_threads = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--cpu")) use_gpu = false;
+    else if (!strcmp(argv[i], "--language") && i + 1 < argc)
+      language = argv[++i];
+    else if (!strcmp(argv[i], "--context") && i + 1 < argc)
+      context = argv[++i];
     else {
       fprintf(stderr,
               "usage: %s -m model.gguf (-w file.wav | --mic) "
-              "[--chunk-len 16|32|48|64|96|192] [--fast] [-t N] [--cpu] [-V]\n",
+              "[--chunk-len 16|32|48|64|96|192] [--fast] [-t N] [--cpu] "
+              "[--language L] [--context C] [-V]\n",
               argv[0]);
       return 1;
     }
@@ -257,22 +266,45 @@ int main(int argc_raw, char **argv_raw) {
     fprintf(stderr, "[online] failed to load model %s\n", model_path);
     return 1;
   }
-  auto *xasr = dynamic_cast<XASRModel *>(ctx->model.get());
-  if (!xasr) {
-    fprintf(stderr, "[online] model is not an X-ASR GGUF (arch=%s)\n",
+
+  // Streaming goes through the unified C API so every language binding
+  // shares the same path. X-ASR (Zipformer2) and R2T2 (Qwen3-ASR LSP) both
+  // support it; anything else falls back to rs_process().
+  if (!rs_asr_stream_supported(ctx)) {
+    fprintf(stderr, "[online] model arch=%s does not support streaming\n",
             ctx->model ? ctx->model->GetMeta().arch_name.c_str() : "?");
     rs_free(ctx);
     return 1;
   }
-  xasr->SetChunkLen(chunk_len);
-
-  auto state = xasr->CreateState();
-  auto &st = static_cast<XASRState &>(*state);
-
-  if (verbose) {
-    fprintf(stderr, "[online] X-ASR streaming  chunk=%d ms  backend=%s\n",
-            chunk_len * 10, use_gpu ? "gpu" : "cpu");
+  if (rs_asr_stream_set_chunk_len(ctx, chunk_len) != RS_OK) {
+    fprintf(stderr, "[online] failed to set chunk length\n");
+    rs_free(ctx);
+    return 1;
   }
+  if (language) rs_asr_stream_set_language(ctx, language);
+  if (context) rs_asr_stream_set_context(ctx, context);
+
+  // R2T2's design re-encodes the accumulated audio every chunk, so a
+  // short chunk outruns real time on mic; recommend the model's default
+  // and cap the accumulated-audio window so per-chunk compute stays
+  // bounded for long sessions.
+  if (use_mic && chunk_len == 32 &&
+      ctx->model && ctx->model->SupportsStreaming()) {
+    // chunk_len was left at the CLI default: adopt the model's own
+    // recommendation (X-ASR: 32, R2T2: 160).
+    chunk_len = ctx->model->RecommendedStreamChunkFrames();
+    rs_asr_stream_set_chunk_len(ctx, chunk_len);
+    fprintf(stderr, "[online] mic mode: chunk-len set to model default %d "
+                    "(%.2f s)\n",
+            chunk_len, chunk_len * 0.01);
+  }
+  (void)chunk_len;
+
+  // Always print the resolved backend (stderr) so mic runs are easy to
+  // diagnose — "backend=CPU" here means --cpu was passed or no GPU was found.
+  fprintf(stderr, "[online] %s streaming  chunk=%d ms  backend=%s\n",
+          ctx->model ? ctx->model->GetMeta().arch_name.c_str() : "?",
+          chunk_len * 10, rs_get_backend_name(ctx));
 
   const int sr = 16000;
   const size_t step = (size_t)sr / 10; // feed 100 ms at a time
@@ -305,25 +337,39 @@ int main(int argc_raw, char **argv_raw) {
           std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
       }
-      const size_t before_tok = st.tokens.size();
       auto c0 = std::chrono::steady_clock::now();
-      if (!xasr->EncodeStreamingChunk(pcm.data() + pos, n, st, ctx->sched)) {
+      int pushed = rs_asr_stream_push(ctx, pcm.data() + pos, (int32_t)n);
+      if (pushed < 0) {
         fprintf(stderr, "\n[online] streaming chunk failed\n");
         break;
       }
-      compute_s +=
+      double chunk_s =
           std::chrono::duration<double>(std::chrono::steady_clock::now() - c0)
               .count();
-      if (st.tokens.size() != before_tok) {
-        print_partial(xasr->GetTranscription(st));
+      compute_s += chunk_s;
+      if (getenv("RS_ONLINE_CHUNK_TIMING")) {
+        // t_audio = stream time of the audio just processed; t_wall =
+        // elapsed wall time since stream start (real-time pace in mic and
+        // paced modes). lag = t_wall - t_audio is the accumulated backlog.
+        const double t_audio = (pos + n) / (double)sr;
+        const double t_wall =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                          t0)
+                .count();
+        fprintf(stderr, "[chunk] audio=%.1fs wall=%.1fs lag=%.2fs "
+                        "compute=%.3fs pushed=%d\n",
+                t_audio, t_wall, t_wall - t_audio, chunk_s, pushed);
+      }
+      if (pushed == 1) {
+        print_partial(rs_asr_stream_get_text(ctx));
       }
     }
     auto c0 = std::chrono::steady_clock::now();
-    xasr->FinishStream(st, ctx->sched);
+    rs_asr_stream_finish(ctx);
     compute_s +=
         std::chrono::duration<double>(std::chrono::steady_clock::now() - c0)
             .count();
-    print_final(xasr->GetTranscription(st));
+    print_final(rs_asr_stream_get_text(ctx));
     fprintf(stderr, "[online] audio %.2fs  compute %.2fs  RTF %.3f\n",
             pcm.size() / (double)sr, compute_s,
             compute_s / (pcm.size() / (double)sr));
@@ -335,25 +381,32 @@ int main(int argc_raw, char **argv_raw) {
       rs_free(ctx);
       return 1;
     }
-    fprintf(stderr, "[online] listening... (Ctrl-C to stop)\n");    while (!g_stop) {
+    fprintf(stderr, "[online] listening... (Ctrl-C to stop)\n");
+    // Track mic loop health: if a decode takes longer than the chunk
+    // duration, the mic callback keeps buffering — report backlog size so
+    // "stuck" sessions are diagnosable instead of silent.
+    while (!g_stop) {
       std::vector<float> pcm = ring.drain();
       if (pcm.empty()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         continue;
       }
-      const size_t before_tok = st.tokens.size();
-      if (!xasr->EncodeStreamingChunk(pcm.data(), pcm.size(), st,
-                                      ctx->sched)) {
+      if (getenv("RS_ONLINE_CHUNK_TIMING")) {
+        fprintf(stderr, "[mic] drained %zu samples (%.2fs)\n", pcm.size(),
+                pcm.size() / 16000.0);
+      }
+      int pushed = rs_asr_stream_push(ctx, pcm.data(), (int32_t)pcm.size());
+      if (pushed < 0) {
         fprintf(stderr, "\n[online] streaming chunk failed\n");
         break;
       }
-      if (st.tokens.size() != before_tok) {
-        print_partial(xasr->GetTranscription(st));
+      if (pushed == 1) {
+        print_partial(rs_asr_stream_get_text(ctx));
       }
     }
     mic.stop();
-    xasr->FinishStream(st, ctx->sched);
-    print_final(xasr->GetTranscription(st));
+    rs_asr_stream_finish(ctx);
+    print_final(rs_asr_stream_get_text(ctx));
   }
 
   rs_free(ctx);

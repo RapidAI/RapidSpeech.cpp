@@ -94,20 +94,45 @@ jobs:
           # Fix NEEDED entries before auditwheel repair on Linux.
           # cmake embeds build-tree paths like "ggml/src/libggml-base.so"
           # which auditwheel cannot resolve.
-          # libcuda.so.1 is supplied by the NVIDIA driver on the host and
-          # must remain an external dependency of the CUDA wheel.
+          # Linux CUDA wheels keep NVIDIA runtime libraries external to stay
+          # under PyPI's per-file limit; setup.py declares the matching
+          # nvidia-* runtime dependencies and the rpath below points at them.
           CIBW_REPAIR_WHEEL_COMMAND_LINUX: >
             tmpdir=$(mktemp -d) &&
             unzip -q {wheel} -d $tmpdir &&
+            rpath='$ORIGIN' &&
+            if [ '${{ matrix.backend }}' = 'cuda' ]; then
+              rpath='$ORIGIN:$ORIGIN/../nvidia/cuda_runtime/lib:$ORIGIN/../nvidia/cublas/lib';
+            fi &&
             for f in $(find $tmpdir -name '*.so'); do
-              patchelf --set-rpath '$ORIGIN' $f 2>/dev/null || true;
+              patchelf --set-rpath "$rpath" "$f" 2>/dev/null || true;
               for lib in libggml-base libggml-cpu libggml; do
                 patchelf --replace-needed "ggml/src/$lib.so" "$lib.so" $f 2>/dev/null || true;
               done;
             done &&
             (cd $tmpdir && zip -qr {wheel} .) &&
             rm -rf $tmpdir &&
-            auditwheel repair --exclude libcuda.so.1 -w {dest_dir} {wheel}
+            auditwheel repair
+              --exclude libcuda.so.1
+              --exclude libcudart.so.11.0
+              --exclude libcublas.so.11
+              --exclude libcublasLt.so.11
+              -w {dest_dir} {wheel} &&
+            if [ '${{ matrix.backend }}' = 'cuda' ]; then
+              for repaired_wheel in {dest_dir}/*.whl; do
+                tmpdir=$(mktemp -d) &&
+                unzip -q "$repaired_wheel" -d $tmpdir &&
+                for f in $(find $tmpdir -name '*.so'); do
+                  current_rpath=$(patchelf --print-rpath "$f" 2>/dev/null || true);
+                  patched_rpath="$current_rpath";
+                  for entry in '$ORIGIN' '$ORIGIN/../nvidia/cuda_runtime/lib' '$ORIGIN/../nvidia/cublas/lib'; do
+                    case ":$patched_rpath:" in *":$entry:"*) ;; *) patched_rpath="${patched_rpath:+$patched_rpath:}$entry" ;; esac;
+                  done;
+                  patchelf --set-rpath "$patched_rpath" "$f" 2>/dev/null || true;
+                done &&
+                (cd $tmpdir && zip -qr "$repaired_wheel" .) || exit 1;
+              done;
+            fi
 
           # Fix install_name entries before delocate-wheel repair on macOS.
           # cmake embeds build-tree paths in dylib install_names and their

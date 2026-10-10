@@ -1,0 +1,45 @@
+{
+  "benchmark": "asr-offline",
+  "surface": "python",
+  "env": {
+    "timestamp": "2026-07-20T11:33:05+08:00",
+    "os": "macOS-15.1-arm64-arm-64bit",
+    "machine": "arm64",
+    "python": "3.9.13",
+    "cpu": "Apple M1 Pro",
+    "mem_bytes": 17179869184,
+    "rapidspeech": "0.1.0",
+    "gpu": null
+  },
+  "config": {
+    "model": "sense-voice-small-q4_k_m.gguf",
+    "model_bytes": 145181984,
+    "audio": "zh-news-15s.wav",
+    "audio_seconds": 15.1,
+    "threads": 4,
+    "backend": "MTL0",
+    "arch": "SenseVoiceSmall",
+    "runs": 5
+  },
+  "metrics": {
+    "cold_start_s": 0.268,
+    "first_infer_s": 1.041,
+    "latency_s": {
+      "n": 5,
+      "median": 0.328550125,
+      "p95": 0.889850083,
+      "min": 0.29977624999999986,
+      "max": 0.889850083
+    },
+    "rtf_median": 0.0218,
+    "rtf_p95": 0.0589,
+    "peak_rss_bytes": 249954304,
+    "peak_vram_mb": null,
+    "output_stable": true,
+    "distinct_outputs": 1,
+    "guard_cer": 0.0,
+    "guard_pass": true
+  },
+  "output_sample": "<|zh|><|NEUTRAL|><|Speech|><|withitn|>国家发展改革委等部门发布关于开展重点行业节能降碳改造攻坚三年行动的通知，通知提出，重点行业能源消耗和二氧化碳排放的规模大，强度高。",
+  "failures": []
+}

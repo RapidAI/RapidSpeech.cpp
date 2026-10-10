@@ -2161,7 +2161,8 @@ static bool do_transcribe_vad(const std::string &audio_bytes,
 // Synthesize text → mono float PCM at g_tts.sample_rate.
 static bool do_synthesize(const std::string &text, const std::string &instruct,
                           const std::string &language, int seed, int steps,
-                          std::vector<float> &pcm, std::string &err) {
+                          std::vector<float> &pcm, std::string &err,
+                          float duration_factor = 1.0f) {
     if (!g_have_tts) { err = "no TTS model loaded"; return false; }
 
     if (g_voxcpm2_batch) {
@@ -2187,6 +2188,9 @@ static bool do_synthesize(const std::string &text, const std::string &instruct,
     rs_reset(g_tts.ctx);
     rs_set_tts_params(g_tts.ctx, instruct.c_str(), language.c_str(), seed);
     if (steps > 0) rs_set_tts_diffusion_steps(g_tts.ctx, steps);
+    if (duration_factor != 1.0f) {
+        rs_set_duration_factor(g_tts.ctx, duration_factor);
+    }
     if (rs_push_text(g_tts.ctx, text.c_str()) != RS_OK) {
         err = "rs_push_text failed";
         return false;
@@ -2890,10 +2894,14 @@ static void handle_speech(const httplib::Request &req, httplib::Response &res) {
     std::string language = body["language"].as_string("English");
     int seed = body.contains("seed") ? body["seed"].as_int(42) : 42;
     int steps = body.contains("n_steps") ? body["n_steps"].as_int(0) : 0;
+    float duration_factor = body.contains("speed")
+                                ? (float)body["speed"].as_number(1.0)
+                                : 1.0f;
 
     std::vector<float> pcm;
     std::string err;
-    if (!do_synthesize(text, instruct, language, seed, steps, pcm, err)) {
+    if (!do_synthesize(text, instruct, language, seed, steps, pcm, err,
+                       duration_factor)) {
         send_error(res, 400, err, "server_error");
         return;
     }
