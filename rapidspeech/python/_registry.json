@@ -1414,8 +1414,11 @@
       "example": "rs-asr-r2t2 -m confucius4-r2t2-f16.gguf -w audio.wav --chunk-ms 160 --language Chinese",
       "variants": {
         "f16": {
-          "size_mb": 4080,
-          "notes": "Local conversion via scripts/convert_r2t2_to_gguf.py; checkpoint from HF/ModelScope netease-youdao/Confucius4-R2T2"
+          "size_bytes": 4083031616,
+          "sha256": "51291c47a7cbfa29d6de5649e22fa5c18e50bfde41603b8546b9b17a2f1db267",
+          "files": {
+            "modelscope": "ASR/Confucius4-r2t2"
+          }
         }
       }
     }

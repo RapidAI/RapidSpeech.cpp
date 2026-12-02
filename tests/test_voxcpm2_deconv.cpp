@@ -60,11 +60,7 @@ int main()
     constexpr int kernel = 2 * stride;
     constexpr int out_frames = frames * stride;
 
-    struct ggml_init_params params = {
-        .mem_size = 8 * 1024 * 1024,
-        .mem_buffer = nullptr,
-        .no_alloc = true,
-    };
+    constexpr ggml_init_params params{8 * 1024 * 1024, nullptr, true};
     struct ggml_context *ctx = ggml_init(params);
     struct ggml_tensor *weight = ggml_new_tensor_3d(
         ctx, GGML_TYPE_F16, kernel, out_channels, in_channels);
