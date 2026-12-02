@@ -6,6 +6,7 @@
 #include "utils/rs_log.h"
 #include "ggml.h"
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 namespace yue2 {
@@ -57,7 +58,7 @@ static void read_tensor_data(const struct ggml_tensor* t, void* dst, size_t nbyt
         ggml_backend_tensor_get(t, dst, 0, nbytes);
     } else {
         GGML_ASSERT(t->data != NULL);
-        memcpy(dst, t->data, nbytes);
+        std::memcpy(dst, t->data, nbytes);
     }
 }
 
@@ -68,7 +69,7 @@ static void write_tensor_data(struct ggml_tensor* t, const void* src, size_t nby
         ggml_backend_tensor_set(t, src, 0, nbytes);
     } else {
         GGML_ASSERT(t->data != NULL);
-        memcpy(t->data, src, nbytes);
+        std::memcpy(t->data, src, nbytes);
     }
 }
 

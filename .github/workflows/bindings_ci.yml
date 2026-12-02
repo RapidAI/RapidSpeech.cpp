@@ -10,6 +10,7 @@ on:
       - 'node-api-example/**'
       - 'tests/bindings/**'
       - 'include/rapidspeech.h'
+      - 'rapidspeech/src/arch/**'
       - 'rapidspeech/src/c_api/**'
       - 'rapidspeech/src/core/rs_processor.cpp'
       - 'ggml'
