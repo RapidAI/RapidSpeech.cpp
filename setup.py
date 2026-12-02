@@ -99,6 +99,7 @@ def get_package_data():
             "*.so", "*.pyd", "*.dylib", "*.dll",
             "bin/*",
             "server/*",
+            "server/jev/*",
             "python/_registry.json",
             "data/kokoro_zh/*",
             "data/kokoro_en/*",

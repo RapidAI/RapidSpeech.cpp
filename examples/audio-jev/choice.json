@@ -1,0 +1,7 @@
+{
+  "task": "choice",
+  "question_id": "language",
+  "question": "What language is spoken in the audio?",
+  "criteria": ["Mandarin Chinese", "English", "Japanese"],
+  "audio": "../../benchmarks/datasets/zh-news-15s.wav"
+}

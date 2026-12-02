@@ -1,0 +1,5 @@
+module CRapidSpeech {
+    header "rapidspeech.h"
+    link "rapidspeech-core"
+    export *
+}

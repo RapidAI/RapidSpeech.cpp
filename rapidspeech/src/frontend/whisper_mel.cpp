@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(_OPENMP)
@@ -69,6 +71,15 @@ WhisperMelExtractor::WhisperMelExtractor(const WhisperMelConfig &config)
     : cfg_(config) {
   InitTables();
   InitMelFilters();
+}
+
+WhisperMelExtractor::WhisperMelExtractor(const WhisperMelConfig &config, std::vector<float> filters)
+    : cfg_(config), mel_filters_(std::move(filters))
+{
+    if (mel_filters_.size() != static_cast<size_t>(cfg_.n_mels) * (cfg_.n_fft / 2 + 1)) {
+        throw std::invalid_argument("Invalid Whisper mel filter shape");
+    }
+    InitTables();
 }
 
 WhisperMelExtractor::~WhisperMelExtractor() = default;

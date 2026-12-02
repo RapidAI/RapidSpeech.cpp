@@ -1055,7 +1055,7 @@ struct YuE2Register {
             return std::make_shared<yue2::YuE2Model>();
         };
         rs_register_model_arch("yue2", creator);
-        RS_LOG_INFO("YuE2 architecture registered");
+        RS_LOG_DEBUG("YuE2 architecture registered");
     }
 } g_yue2_register;
 } // anonymous namespace

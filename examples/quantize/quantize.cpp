@@ -277,6 +277,18 @@ static bool rs_model_quantize(const std::string &fname_inp,
     }
   }
 
+  if (architecture == "audio_jev") {
+    // The convolution stem is reshaped before matmul and the recurrent
+    // convolution is an F32 SSM_CONV input. Keep the audio bridge, decision
+    // heads, and small recurrent gate projections at source precision.
+    to_skip.insert(to_skip.end(), {
+        R"(audio_encoder\.conv[12]\..*)",
+        R"(audio_adaptor\..*)",
+        R"(jev_decision_head\..*)",
+        R"(language_model\.layers\.[0-9]+\.linear_attn\.(conv1d|in_proj_a|in_proj_b)\.weight)",
+    });
+  }
+
   // For non-mixed strategies (bare Q*_K / IQ*): default policy is to keep
   // embed/lm_head/ctc at source precision (F32/F16) because the GPU F16
   // matmul kernel loses precision on the large-vocab projection.  --pure
@@ -284,7 +296,8 @@ static bool rs_model_quantize(const std::string &fname_inp,
   // then get quantized by the chosen ftype, and any GPU precision concern
   // is delegated to the per-op ggml_mul_mat_set_prec(GGML_PREC_F32) calls
   // in llm_graph.cpp / sensevoice_encoder.cpp / funasr-nano.cpp.
-  if (!is_k_m && !cli_opts.pure) {
+  // Jev has no language-model output head and uses GET_ROWS for the token table.
+  if (!is_k_m && !cli_opts.pure && architecture != "audio_jev") {
     to_skip.insert(to_skip.begin(), {".*embed_tokens\\.weight",
                                      ".*lm_head\\.weight",
                                      ".*ctc\\.ctc_lo\\.weight",

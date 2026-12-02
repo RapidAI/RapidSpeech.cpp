@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 struct gguf_context;
@@ -61,11 +62,15 @@ struct TiktokenTokenizer
     bool load_from_tiktoken_file(const std::string &path);
 
     std::vector<int32_t> encode(const std::string &text) const;
+    std::vector<int32_t> encode_with_specials(const std::string &text) const;
 
     // Rank/special ids -> bytes (tiktoken decode). Unknown ids are skipped.
     std::string decode(const std::vector<int32_t> &ids) const;
 
 private:
+    // Pair -> (merge priority, resulting token ID) for HF BPE vocabularies.
+    std::unordered_map<uint64_t, std::pair<int32_t, int32_t>> pair_merges_;
+
     void encode_bytes(const char *bytes, size_t len,
                       std::vector<int32_t> &ids) const;
     std::string rank_bytes(int32_t rank) const;

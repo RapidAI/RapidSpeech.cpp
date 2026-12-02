@@ -487,10 +487,17 @@ struct PatMatchIter {
 // ---------------------------------------------------------------------------
 // GGUF loading
 // ---------------------------------------------------------------------------
+static uint64_t pair_key(int32_t left, int32_t right)
+{
+    return (uint64_t(uint32_t(left)) << 32) | uint32_t(right);
+}
+
 bool TiktokenTokenizer::load_from_gguf(gguf_context *ctx_gguf) {
     ranks.clear();
     special_tokens.clear();
     special_ids.clear();
+    bytes_by_rank.clear();
+    pair_merges_.clear();
     loaded = false;
     if (!ctx_gguf) return false;
 
@@ -507,7 +514,8 @@ bool TiktokenTokenizer::load_from_gguf(gguf_context *ctx_gguf) {
         const std::string b64 = gguf_get_arr_str(ctx_gguf, k_tok, i);
         std::string bytes;
         bytes.reserve(b64.size() * 3 / 4);
-        int acc = 0, nbits = 0;
+        uint32_t acc = 0;
+        int nbits = 0;
         for (unsigned char c : b64) {
             int v;
             if (c >= 'A' && c <= 'Z') v = c - 'A';
@@ -538,6 +546,24 @@ bool TiktokenTokenizer::load_from_gguf(gguf_context *ctx_gguf) {
     }
     n_vocab = (int32_t)(n + ns);
 
+    const int64_t merge_key = gguf_find_key(ctx_gguf, (key_prefix + "pair_merges").c_str());
+    if (merge_key >= 0) {
+        const size_t count = gguf_get_arr_n(ctx_gguf, merge_key);
+        if (gguf_get_arr_type(ctx_gguf, merge_key) != GGUF_TYPE_INT32 || count % 3 != 0) {
+            return false;
+        }
+        const auto *merges = static_cast<const int32_t *>(gguf_get_arr_data(ctx_gguf, merge_key));
+        pair_merges_.reserve(count / 3);
+        for (size_t i = 0; i < count; i += 3) {
+            if (merges[i] < 0 || merges[i] >= n || merges[i + 1] < 0 || merges[i + 1] >= n ||
+                merges[i + 2] < 0 || merges[i + 2] >= n) {
+                return false;
+            }
+            pair_merges_.emplace(pair_key(merges[i], merges[i + 1]),
+                                 std::make_pair(static_cast<int32_t>(i / 3), merges[i + 2]));
+        }
+    }
+
     RS_LOG_INFO("[tiktoken] loaded: %d ranks + %d specials (%d total)",
                 (int)n, (int)ns, (int)n_vocab);
     loaded = true;
@@ -556,6 +582,10 @@ bool TiktokenTokenizer::load_from_tiktoken_file(const std::string &path) {
         RS_LOG_ERR("[tiktoken] cannot open %s", path.c_str());
         return false;
     }
+    ranks.clear();
+    special_tokens.clear();
+    special_ids.clear();
+    pair_merges_.clear();
     std::string line;
     int32_t max_rank = -1;
     while (std::getline(f, line)) {
@@ -566,7 +596,8 @@ bool TiktokenTokenizer::load_from_tiktoken_file(const std::string &path) {
         const int32_t rank = (int32_t)strtol(line.c_str() + sp + 1, nullptr, 10);
         std::string bytes;
         bytes.reserve(b64.size() * 3 / 4);
-        int acc = 0, nbits = 0;
+        uint32_t acc = 0;
+        int nbits = 0;
         for (unsigned char c : b64) {
             int v;
             if (c >= 'A' && c <= 'Z') v = c - 'A';
@@ -650,6 +681,32 @@ std::vector<int32_t> TiktokenTokenizer::encode(const std::string &text) const {
     return ids;
 }
 
+std::vector<int32_t> TiktokenTokenizer::encode_with_specials(const std::string &text) const
+{
+    std::vector<int32_t> ids;
+    size_t start = 0;
+    while (start < text.size()) {
+        size_t next = text.size();
+        size_t length = 0;
+        int32_t token = -1;
+        for (size_t i = 0; i < special_tokens.size(); ++i) {
+            const auto &special = special_tokens[i];
+            if (special.empty()) continue;
+            const size_t pos = text.find(special, start);
+            if (pos < next || (pos == next && special.size() > length)) {
+                next = pos;
+                length = special.size();
+                token = special_ids[i];
+            }
+        }
+        const auto ordinary = encode(text.substr(start, next - start));
+        ids.insert(ids.end(), ordinary.begin(), ordinary.end());
+        if (token >= 0) ids.push_back(token);
+        start = next + length;
+    }
+    return ids;
+}
+
 std::string TiktokenTokenizer::decode(const std::vector<int32_t> &ids) const {
     std::string out;
     for (int32_t id : ids) {
@@ -682,23 +739,32 @@ void TiktokenTokenizer::encode_bytes(const char *bytes, size_t len,
 
     while (parts.size() > 1) {
         int32_t best_rank = INT32_MAX;
-        size_t best_idx = SIZE_MAX;
+        int32_t best_token = -1;
+        size_t best_idx = 0;
         for (size_t i = 0; i + 1 < parts.size(); ++i) {
-            const std::string b1 = rank_bytes(parts[i]);
-            const std::string b2 = rank_bytes(parts[i + 1]);
-            if (b1.empty() || b2.empty()) continue;
-            auto hit = ranks.find(b1 + b2);
-            if (hit != ranks.end() && hit->second < best_rank) {
-                best_rank = hit->second;
+            int32_t rank;
+            int32_t token;
+            if (!pair_merges_.empty()) {
+                const auto hit = pair_merges_.find(pair_key(parts[i], parts[i + 1]));
+                if (hit == pair_merges_.end()) continue;
+                rank = hit->second.first;
+                token = hit->second.second;
+            } else {
+                const std::string left = rank_bytes(parts[i]);
+                const std::string right = rank_bytes(parts[i + 1]);
+                if (left.empty() || right.empty()) continue;
+                const auto hit = ranks.find(left + right);
+                if (hit == ranks.end()) continue;
+                rank = token = hit->second;
+            }
+            if (rank < best_rank) {
+                best_rank = rank;
+                best_token = token;
                 best_idx = i;
             }
         }
-        if (best_idx == SIZE_MAX) break;
-        std::string key = rank_bytes(parts[best_idx]) +
-                          rank_bytes(parts[best_idx + 1]);
-        auto hit = ranks.find(key);
-        if (hit == ranks.end()) break;
-        parts[best_idx] = hit->second;
+        if (best_token < 0) break;
+        parts[best_idx] = best_token;
         parts.erase(parts.begin() + best_idx + 1);
     }
     ids.insert(ids.end(), parts.begin(), parts.end());

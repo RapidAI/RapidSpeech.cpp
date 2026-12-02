@@ -256,6 +256,8 @@ Build artifacts are located in the `build/` directory:
 - `rs-asr-offline` — Offline ASR command-line tool
 - `rs-asr-vad-online` — VAD-segmented quasi-streaming ASR command-line tool
 - `rs-asr-online` — True chunked streaming ASR (X-ASR; mic or WAV, live partials)
+- `audio-jev-offline` and `audio-jev-online` — Jev-Tiny audio classification and streaming decisions ([usage](docs/audio-jev.md))
+- `rs-server --jev-model` — Jev-Tiny HTTP, WebSocket, and browser workbench at `/jev/` ([server and bindings](docs/audio-jev.md#server-and-browser))
 - `rs-tts-offline` — Offline TTS command-line tool
 - `rs-server` — OpenAI-compatible HTTP API + MCP server (ASR + TTS)
 - `rs-quantize` — Model quantization tool

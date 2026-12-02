@@ -1,6 +1,7 @@
 #ifndef RAPIDSPEECH_H
 #define RAPIDSPEECH_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -53,6 +54,41 @@ RS_API rs_error_info_t rs_get_last_error(void);
 
 // Clear last error
 RS_API void rs_clear_error(void);
+
+// Audio Jev decision API. Request JSON uses task, question, criteria, optional
+// question_id, audio_roles, score_values, and pad_final_chunk. Audio is supplied
+// separately as mono 16 kHz float32 PCM. Pass NULL to omit detailed errors.
+#define RS_JEV_SAMPLE_RATE 16000
+#define RS_JEV_CHUNK_SAMPLES 2560
+#define RS_JEV_CONTEXT_SECONDS 328
+
+typedef struct rs_jev_model_t rs_jev_model_t;
+typedef struct rs_jev_stream_t rs_jev_stream_t;
+
+typedef struct {
+  const float *samples;
+  size_t count;
+} rs_jev_audio_t;
+
+RS_API rs_jev_model_t *rs_jev_model_load(const char *path, int32_t threads, bool use_gpu,
+                                        rs_error_info_t *error);
+RS_API void rs_jev_model_free(rs_jev_model_t *model);
+
+// Results are UTF-8 JSON owned by the caller. Free them with rs_jev_json_free.
+// A NULL result indicates an error. Offline accepts one or two clips.
+RS_API char *rs_jev_classify(rs_jev_model_t *model, const char *request,
+                             const rs_jev_audio_t *audio, size_t count, rs_error_info_t *error);
+
+// Streams retain the model and accept arbitrary packet sizes. Push and finish
+// return JSON arrays of zero or more decisions. Calls on one stream must follow
+// packet order. Free handles after all active calls have returned.
+RS_API rs_jev_stream_t *rs_jev_stream_start(rs_jev_model_t *model, const char *request,
+                                            rs_error_info_t *error);
+RS_API char *rs_jev_stream_push(rs_jev_stream_t *stream, const float *pcm, size_t count,
+                                rs_error_info_t *error);
+RS_API char *rs_jev_stream_finish(rs_jev_stream_t *stream, rs_error_info_t *error);
+RS_API void rs_jev_stream_free(rs_jev_stream_t *stream);
+RS_API void rs_jev_json_free(char *json);
 
 // ============================================
 // Core Type Definitions

@@ -201,14 +201,18 @@ enum class tensor_category {
 // The n_total estimate is used by is_critical_layer / is_first_last_8th to
 // derive proportional first/last-1/8 bounds. Estimates do not need to be
 // exact — the heuristic is robust to small mismatches.
-static std::pair<int, int> extract_layer_info(const std::string &name) {
+static std::pair<int, int> extract_layer_info(const std::string &name,
+                                             const std::string &architecture) {
   struct PrefixInfo {
     const char *prefix;
     int         n_total_hint;
+    const char *architecture = nullptr;
   };
   static const PrefixInfo prefixes[] = {
       {"base_lm.layers.",                  0},  // VoxCPM2 uses a uniform Base LM policy
       {"residual_lm.layers.",              0},  // VoxCPM2 feedback stays at source precision
+      {"language_model.layers.",          24, "audio_jev"},
+      {"audio_encoder.layers.",            5, "audio_jev"},
       {"model.layers.",                  28},  // Qwen3-style LLM
       {"llm.layers.",                    28},  // Qwen3 (alt name)
       {"llm.model.layers.",              28},  // FunASR LLM
@@ -221,6 +225,7 @@ static std::pair<int, int> extract_layer_info(const std::string &name) {
       {"flow.decoder.estimator.transformer_blocks.", 22},  // CosyVoice3 Flow DiT
   };
   for (const auto &pi : prefixes) {
+    if (pi.architecture && architecture != pi.architecture) continue;
     size_t pos = name.find(pi.prefix);
     if (pos != std::string::npos) {
       pos += strlen(pi.prefix);
@@ -483,7 +488,7 @@ rs_get_qtype_for_tensor(const rs_quantize_options &opts, const std::string &name
     return pick(GGML_TYPE_Q4_K);
   }
 
-  auto [layer, n_total] = extract_layer_info(name);
+  auto [layer, n_total] = extract_layer_info(name, opts.model_arch);
 
   // --- --pure: bypass all mixed-precision bumps; use the ftype's underlying
   // qtype uniformly. Routes through the `default` branch below.

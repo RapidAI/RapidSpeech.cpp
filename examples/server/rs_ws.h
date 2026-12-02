@@ -125,7 +125,11 @@ inline bool recv_all(rs_socket_t s, void *buf, size_t n) {
 inline bool send_all(rs_socket_t s, const void *buf, size_t n) {
     const char *p = (const char *)buf;
     while (n) {
+#ifdef MSG_NOSIGNAL
+        int r = (int)send(s, p, (int)n, MSG_NOSIGNAL);
+#else
         int r = (int)send(s, p, (int)n, 0);
+#endif
         if (r <= 0) return false;
         p += r; n -= r;
     }
@@ -140,7 +144,7 @@ public:
 
     // Receive one complete message (reassembling continuation frames and
     // transparently answering ping/close). Returns false on close/error.
-    bool recv(int &opcode, std::string &payload) {
+    bool recv(int &opcode, std::string &payload, uint64_t max_message = kMaxMessage) {
         payload.clear();
         int msg_op = 0;
         for (;;) {
@@ -162,7 +166,7 @@ public:
             }
             unsigned char mask[4] = {0,0,0,0};
             if (masked && !detail::recv_all(sock_, mask, 4)) return false;
-            if (len > kMaxMessage) return false; // guard
+            if (len > max_message || payload.size() > max_message - len) return false;
             std::string frag((size_t)len, '\0');
             if (len && !detail::recv_all(sock_, &frag[0], (size_t)len)) return false;
             if (masked)
@@ -246,6 +250,9 @@ private:
     void serve(rs_socket_t cs) {
         int one = 1;
         setsockopt(cs, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
+#ifdef SO_NOSIGPIPE
+        setsockopt(cs, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&one, sizeof(one));
+#endif
         Conn conn(cs);
         if (handshake(conn)) {
             auto it = routes_.find(conn.path());

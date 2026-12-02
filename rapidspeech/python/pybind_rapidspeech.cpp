@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -572,10 +573,136 @@ private:
 // Module
 // -----------------------------------------------------------------------------
 
+namespace {
+
+using JevPcm = py::array_t<float, py::array::c_style | py::array::forcecast>;
+
+rs_jev_audio_t jev_audio(const JevPcm &pcm)
+{
+    if (pcm.ndim() != 1) throw py::value_error("Expected 1-D mono 16 kHz PCM");
+    return {pcm.data(), static_cast<size_t>(pcm.size())};
+}
+
+std::string jev_request(const py::dict &request)
+{
+    return py::module_::import("json").attr("dumps")(
+        request, py::arg("ensure_ascii") = false, py::arg("allow_nan") = false).cast<std::string>();
+}
+
+py::object jev_result(char *json, const rs_error_info_t &error)
+{
+    const std::unique_ptr<char, decltype(&rs_jev_json_free)> result(json, rs_jev_json_free);
+    if (!result) {
+        if (error.code == RS_ERR_INVALID_ARGS) throw py::value_error(error.message);
+        throw std::runtime_error(error.message);
+    }
+    return py::module_::import("json").attr("loads")(py::str(result.get()));
+}
+
+class RSJevStream
+{
+public:
+    explicit RSJevStream(rs_jev_stream_t *handle) : stream_(handle, rs_jev_stream_free) {}
+
+    py::object push_audio(const JevPcm &pcm)
+    {
+        const auto audio = jev_audio(pcm);
+        rs_error_info_t error{};
+        char *result;
+        {
+            py::gil_scoped_release release;
+            result = rs_jev_stream_push(stream_.get(), audio.samples, audio.count, &error);
+        }
+        return jev_result(result, error);
+    }
+
+    py::object finish()
+    {
+        rs_error_info_t error{};
+        char *result;
+        {
+            py::gil_scoped_release release;
+            result = rs_jev_stream_finish(stream_.get(), &error);
+        }
+        return jev_result(result, error);
+    }
+
+private:
+    std::unique_ptr<rs_jev_stream_t, decltype(&rs_jev_stream_free)> stream_;
+};
+
+class RSJevModel
+{
+public:
+    RSJevModel(const std::string &path, int threads, bool gpu) : model_(nullptr, rs_jev_model_free)
+    {
+        rs_error_info_t error{};
+        {
+            py::gil_scoped_release release;
+            model_.reset(rs_jev_model_load(path.c_str(), threads, gpu, &error));
+        }
+        if (!model_) throw std::runtime_error(error.message);
+    }
+
+    py::object classify(const py::dict &request, const JevPcm &audio, const py::object &second)
+    {
+        const auto json = jev_request(request);
+        rs_jev_audio_t clips[2] = {jev_audio(audio), {}};
+        JevPcm other;
+        const bool has_second = !second.is_none();
+        if (has_second) {
+            other = second.cast<JevPcm>();
+            clips[1] = jev_audio(other);
+        }
+        rs_error_info_t error{};
+        char *result;
+        {
+            py::gil_scoped_release release;
+            result = rs_jev_classify(model_.get(), json.c_str(), clips, has_second ? 2 : 1, &error);
+        }
+        return jev_result(result, error);
+    }
+
+    std::unique_ptr<RSJevStream> stream(const py::dict &request)
+    {
+        const auto json = jev_request(request);
+        rs_error_info_t error{};
+        rs_jev_stream_t *handle;
+        {
+            py::gil_scoped_release release;
+            handle = rs_jev_stream_start(model_.get(), json.c_str(), &error);
+        }
+        if (!handle) {
+            if (error.code == RS_ERR_INVALID_ARGS) throw py::value_error(error.message);
+            throw std::runtime_error(error.message);
+        }
+        // The C stream retains the native model.
+        std::unique_ptr<rs_jev_stream_t, decltype(&rs_jev_stream_free)> guard(handle, rs_jev_stream_free);
+        auto result = std::make_unique<RSJevStream>(handle);
+        guard.release();
+        return result;
+    }
+
+private:
+    std::unique_ptr<rs_jev_model_t, decltype(&rs_jev_model_free)> model_;
+};
+
+} // namespace
+
 PYBIND11_MODULE(rapidspeech, m) {
     m.doc() = "RapidSpeech Python bindings — offline/online ASR & TTS on ggml";
 
     m.def("version", &rs_get_version, "Get the rapidspeech library version string");
+
+    py::class_<RSJevStream>(m, "JevStream")
+        .def("push_audio", &RSJevStream::push_audio, py::arg("pcm"))
+        .def("finish", &RSJevStream::finish);
+    py::class_<RSJevModel>(m, "JevModel")
+        .def(py::init<const std::string &, int, bool>(), py::arg("model_path"),
+             py::arg("n_threads") = 4, py::arg("use_gpu") = true)
+        .def("classify", &RSJevModel::classify, py::arg("request"), py::arg("pcm"),
+             py::arg("second_pcm") = py::none())
+        .def("stream", &RSJevModel::stream, py::arg("request"));
 
     // ── ASR ────────────────────────────────────────────────────────
     py::class_<RSAsrOffline>(m, "asr_offline")

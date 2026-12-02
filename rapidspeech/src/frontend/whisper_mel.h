@@ -49,6 +49,7 @@ struct WhisperMelConfig {
 class WhisperMelExtractor {
 public:
   explicit WhisperMelExtractor(const WhisperMelConfig &config);
+  WhisperMelExtractor(const WhisperMelConfig &config, std::vector<float> filters);
   ~WhisperMelExtractor();
 
   /**
