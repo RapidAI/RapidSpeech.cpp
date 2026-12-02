@@ -136,6 +136,9 @@ target_include_directories(rapidspeech-core-wasm PUBLIC
 )
 
 target_compile_definitions(rapidspeech-core-wasm PRIVATE RAPIDSPEECH_BUILD)
+if (RS_WASM_T2M)
+    target_compile_definitions(rapidspeech-core-wasm PRIVATE RS_WASM_T2M)
+endif()
 target_link_libraries(rapidspeech-core-wasm PRIVATE ggml)
 
 # ── WASM executable ──────────────────────────────────────────

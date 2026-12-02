@@ -306,9 +306,7 @@ int rs_wasm_set_tts_diffusion_steps(int n_steps) {
 
 // ── Text-to-music (YuE2) ────────────────────────────────────
 //
-// Only compiled when the WASM build enables RS_WASM_T2M; the calls below are
-// harmless no-ops otherwise because rs_generate_music() rejects non-YuE2
-// contexts (the arch is simply not registered).
+// The music exports return an error when YuE2 is excluded from the WASM build.
 
 EMSCRIPTEN_KEEPALIVE
 int rs_wasm_push_music_input(const char *style, const char *lyrics) {

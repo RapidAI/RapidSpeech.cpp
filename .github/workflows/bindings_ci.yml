@@ -11,6 +11,8 @@ on:
       - 'tests/bindings/**'
       - 'include/rapidspeech.h'
       - 'rapidspeech/src/c_api/**'
+      - 'rapidspeech/src/core/rs_processor.cpp'
+      - 'ggml'
       - '.github/workflows/bindings_ci.yml'
       - 'setup.py'
       - 'pyproject.toml'

@@ -7,12 +7,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
 #ifdef __APPLE__
 #include <mach/mach.h>
+#elif defined(__linux__)
+#include <unistd.h>
 #endif
 
 // Encoder graph node budget — 24 encoder layers + conv stack + projector.
@@ -1331,18 +1334,23 @@ bool R2T2Model::PushAudioChunk(const float *pcm, size_t n_samples,
                          .count();
       // Report resident set size (kB) to catch per-chunk leaks.
       double rss_kb = 0.0;
-      {
-        FILE *fp = fopen("/proc/self/statm", "r");
-        if (fp) { long total_pages = 0; if (fscanf(fp, "%ld", &total_pages) == 1) rss_kb = total_pages * 4.0; fclose(fp); }
-        else {
-          struct mach_task_basic_info info;
-          mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
-          if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
-                        (task_info_t)&info, &count) == KERN_SUCCESS) {
-            rss_kb = info.resident_size / 1024.0;
-          }
-        }
+#ifdef __APPLE__
+      struct mach_task_basic_info info;
+      mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+      if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
+                    (task_info_t)&info, &count) == KERN_SUCCESS) {
+        rss_kb = info.resident_size / 1024.0;
       }
+#elif defined(__linux__)
+      if (auto *statm = std::fopen("/proc/self/statm", "r")) {
+        long resident_pages = 0;
+        const long page_size = sysconf(_SC_PAGESIZE);
+        if (page_size > 0 && std::fscanf(statm, "%*d %ld", &resident_pages) == 1) {
+          rss_kb = resident_pages * (page_size / 1024.0);
+        }
+        std::fclose(statm);
+      }
+#endif
       RS_LOG_WARN("R2T2 profile: encode %.3fs (audio %.1fs) rss %.1fMB",
                   enc_s, state.audio_accum.size() / (double)hparams_.sample_rate,
                   rss_kb / 1024.0);

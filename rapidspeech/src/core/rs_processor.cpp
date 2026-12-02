@@ -3,7 +3,9 @@
 #include "arch/cosyvoice3.h"
 #endif
 #include "arch/xasr.h"
+#if !defined(__EMSCRIPTEN__) || defined(RS_WASM_T2M)
 #include "arch/yue2.h"
+#endif
 #include "ggml-backend.h"
 #include "utils/rs_log.h"
 #include <chrono>
@@ -429,6 +431,12 @@ void RSProcessor::SetMusicParams(const MusicParams &params) {
 }
 
 int RSProcessor::PushMusicText(const char *style, const char *lyrics) {
+#if defined(__EMSCRIPTEN__) && !defined(RS_WASM_T2M)
+  (void)style;
+  (void)lyrics;
+  RS_LOG_ERR("PushMusicText: not available in this WASM build");
+  return -1;
+#else
   if (!model_ || !state_) {
     return -1;
   }
@@ -439,9 +447,14 @@ int RSProcessor::PushMusicText(const char *style, const char *lyrics) {
   }
   yue2_model->SetMusicInput(style ? style : "", lyrics ? lyrics : "");
   return 0;
+#endif
 }
 
 int RSProcessor::GenerateMusic() {
+#if defined(__EMSCRIPTEN__) && !defined(RS_WASM_T2M)
+  RS_LOG_ERR("GenerateMusic: not available in this WASM build");
+  return -1;
+#else
   if (!model_ || !state_ || !sched_) {
     return -1;
   }
@@ -493,6 +506,7 @@ int RSProcessor::GenerateMusic() {
   std::cout << "[GenerateMusic] Generated " << tts_audio_buf_.size()
             << " samples at " << sample_rate << " Hz\n";
   return 0;
+#endif
 }
 
 // CircularBuffer implementation...

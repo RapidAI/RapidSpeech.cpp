@@ -2,7 +2,7 @@
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
-#ifdef __APPLE__
+#ifdef GGML_USE_METAL
 #include "ggml-metal.h"
 #endif
 
@@ -60,17 +60,6 @@ int main()
     constexpr int kernel = 2 * stride;
     constexpr int out_frames = frames * stride;
 
-#ifdef __APPLE__
-    ggml_backend_t backend = ggml_backend_metal_init();
-#else
-    ggml_backend_t backend = ggml_backend_cpu_init();
-#endif
-    if (!backend)
-    {
-        std::fprintf(stderr, "failed to initialize ggml backend\n");
-        return 1;
-    }
-
     struct ggml_init_params params = {
         .mem_size = 8 * 1024 * 1024,
         .mem_buffer = nullptr,
@@ -88,6 +77,31 @@ int main()
     ggml_set_output(output);
     struct ggml_cgraph *graph = ggml_new_graph(ctx);
     ggml_build_forward_expand(graph, output);
+
+    ggml_backend_t backend = nullptr;
+#ifdef GGML_USE_METAL
+    backend = ggml_backend_metal_init();
+    if (backend) {
+        for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+            const auto *node = ggml_graph_node(graph, i);
+            if (!ggml_backend_supports_op(backend, node)) {
+                std::printf("Metal does not support %s on this device. Using CPU.\n",
+                            ggml_op_name(node->op));
+                ggml_backend_free(backend);
+                backend = nullptr;
+                break;
+            }
+        }
+    }
+#endif
+    if (!backend) {
+        backend = ggml_backend_cpu_init();
+    }
+    if (!backend) {
+        std::fprintf(stderr, "failed to initialize ggml backend\n");
+        ggml_free(ctx);
+        return 1;
+    }
 
     ggml_gallocr_t allocator = ggml_gallocr_new(
         ggml_backend_get_default_buffer_type(backend));

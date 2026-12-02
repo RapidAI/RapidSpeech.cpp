@@ -117,7 +117,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libvulkan-dev glslang-tools glslc \
-                                  vulkan-utility-libraries-dev spirv-tools
+                                  vulkan-utility-libraries-dev spirv-tools spirv-headers
 
       - name: Install CUDA toolkit (Linux)
         if: matrix.backend == 'cuda'
@@ -150,6 +150,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-2022]
         python-version: ["3.9", "3.10", "3.11", "3.12"]
+        exclude:
+          - os: ubuntu-latest
+            python-version: "3.9"
+        include:
+          # setup-python provides Python 3.9 for Ubuntu 24.04.
+          - os: ubuntu-24.04
+            python-version: "3.9"
 
     steps:
       - uses: actions/checkout@v4
