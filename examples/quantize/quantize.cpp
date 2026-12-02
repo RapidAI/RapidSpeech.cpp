@@ -294,7 +294,7 @@ static bool rs_model_quantize(const std::string &fname_inp,
   // matmul kernel loses precision on the large-vocab projection.  --pure
   // overrides this so the user can explore minimum size — embed/lm_head/ctc
   // then get quantized by the chosen ftype, and any GPU precision concern
-  // is delegated to the per-op ggml_mul_mat_set_prec(GGML_PREC_F32) calls
+  // is delegated to the per-op ggml_prec_set_acc(GGML_PREC_F32) calls
   // in llm_graph.cpp / sensevoice_encoder.cpp / funasr-nano.cpp.
   // Jev has no language-model output head and uses GET_ROWS for the token table.
   if (!is_k_m && !cli_opts.pure && architecture != "audio_jev") {

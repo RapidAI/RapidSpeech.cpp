@@ -205,7 +205,7 @@ static ggml_cgraph *build_gpt_step_graph(const Model &model_dummy_unused,
         ggml_tensor *attn = ggml_flash_attn_ext(
             ctx0, Q, Kfull, Vfull, (T == 1) ? nullptr : causal_mask,
             attn_scale, 0.0f, 0.0f);
-        ggml_flash_attn_ext_set_prec(attn, GGML_PREC_F32);
+        ggml_prec_set_acc(attn, GGML_PREC_F32);
         attn = ggml_reshape_2d(ctx0, attn, D, T);
 
         attn = ggml_mul_mat(ctx0, b.attn_proj_w, attn);
@@ -524,7 +524,7 @@ static ggml_tensor *conformer_block(ggml_context *ctx, ggml_tensor *x,
     ggml_tensor *attn = ggml_flash_attn_ext(
         ctx, ggml_cont(ctx, Q_u), ggml_cont(ctx, K), V,
         BD, scale, 0.0f, 0.0f);
-    ggml_flash_attn_ext_set_prec(attn, GGML_PREC_F32);
+    ggml_prec_set_acc(attn, GGML_PREC_F32);
     attn = ggml_reshape_2d(ctx, attn, D, T);
     attn = linear(ctx, attn,
         try_t(b.by_name, "self_attn.linear_out.weight"),
@@ -782,9 +782,9 @@ bool Model::RunConditioning(State &s, ggml_backend_sched_t sched,
             const int kv_len = N_lat + T_enc;
 
             ggml_tensor *q  = ggml_mul_mat(ctx, q_w, latents);
-            ggml_mul_mat_set_prec(q, GGML_PREC_F32);
+            ggml_prec_set_acc(q, GGML_PREC_F32);
             ggml_tensor *kv = ggml_mul_mat(ctx, kv_w, kv_in);
-            ggml_mul_mat_set_prec(kv, GGML_PREC_F32);
+            ggml_prec_set_acc(kv, GGML_PREC_F32);
             const int dim_inner = (int)q->ne[0];
             const size_t ts = ggml_type_size(kv->type);
             ggml_tensor *k = ggml_view_2d(ctx, kv, dim_inner, kv_len,
@@ -803,10 +803,10 @@ bool Model::RunConditioning(State &s, ggml_backend_sched_t sched,
             ggml_tensor *a = ggml_flash_attn_ext(
                 ctx, q, k, v, nullptr,
                 1.0f / std::sqrt((float)hd_inner), 0.0f, 0.0f);
-            ggml_flash_attn_ext_set_prec(a, GGML_PREC_F32);
+            ggml_prec_set_acc(a, GGML_PREC_F32);
             a = ggml_reshape_2d(ctx, a, dim_inner, N_lat);
             a = ggml_mul_mat(ctx, o_w, a);
-            ggml_mul_mat_set_prec(a, GGML_PREC_F32);
+            ggml_prec_set_acc(a, GGML_PREC_F32);
             if (perc_debug) {
                 char nm[64];
                 std::snprintf(nm, sizeof(nm), "perc_l%d_attn_raw", dbg_li);
@@ -827,7 +827,7 @@ bool Model::RunConditioning(State &s, ggml_backend_sched_t sched,
         ggml_tensor *ff_out_b = try_t(L.by_name, "1.2.bias");
         if (ff_in && ff_out) {
             ggml_tensor *h = ggml_mul_mat(ctx, ff_in, latents);
-            ggml_mul_mat_set_prec(h, GGML_PREC_F32);
+            ggml_prec_set_acc(h, GGML_PREC_F32);
             if (ff_in_b) h = ggml_add(ctx, h, ff_in_b);
             const int two_di = (int)h->ne[0];
             const int di = two_di / 2;
@@ -840,7 +840,7 @@ bool Model::RunConditioning(State &s, ggml_backend_sched_t sched,
                 ggml_view_2d(ctx, h, di, h->ne[1], h->nb[1], di * ts));
             h = ggml_mul(ctx, val, ggml_gelu_erf(ctx, gate));
             h = ggml_mul_mat(ctx, ff_out, h);
-            ggml_mul_mat_set_prec(h, GGML_PREC_F32);
+            ggml_prec_set_acc(h, GGML_PREC_F32);
             if (ff_out_b) h = ggml_add(ctx, h, ff_out_b);
             if (perc_debug) {
                 char nm[64];
@@ -1045,9 +1045,9 @@ bool Model::RunGetEmovec(State &s, ggml_backend_sched_t sched,
             ggml_tensor *kv_in = ggml_concat(ctx, lat_for_cat, kv_ctx, /*dim*/ 1);
             const int kv_len = N_lat + T_enc;
             ggml_tensor *q  = ggml_mul_mat(ctx, q_w, latents);
-            ggml_mul_mat_set_prec(q, GGML_PREC_F32);
+            ggml_prec_set_acc(q, GGML_PREC_F32);
             ggml_tensor *kv = ggml_mul_mat(ctx, kv_w, kv_in);
-            ggml_mul_mat_set_prec(kv, GGML_PREC_F32);
+            ggml_prec_set_acc(kv, GGML_PREC_F32);
             const int dim_inner = (int)q->ne[0];
             const size_t ts = ggml_type_size(kv->type);
             ggml_tensor *k = ggml_cont(ctx,
@@ -1064,7 +1064,7 @@ bool Model::RunGetEmovec(State &s, ggml_backend_sched_t sched,
             ggml_tensor *a = ggml_flash_attn_ext(
                 ctx, q, k, v, nullptr,
                 1.0f / std::sqrt((float)hd2), 0.0f, 0.0f);
-            ggml_flash_attn_ext_set_prec(a, GGML_PREC_F32);
+            ggml_prec_set_acc(a, GGML_PREC_F32);
             a = ggml_reshape_2d(ctx, a, dim_inner, N_lat);
             a = ggml_mul_mat(ctx, o_w, a);
             latents = ggml_add(ctx, latents, a);

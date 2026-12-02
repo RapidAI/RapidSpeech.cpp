@@ -131,7 +131,7 @@ ggml_cgraph* YuE2Model::BuildARGraph(ggml_context* ctx0, int n_tokens, int n_pas
         ggml_tensor* q = ggml_cont(ctx0, ggml_permute(ctx0, Q, 0, 2, 1, 3));
         ggml_tensor* attn = ggml_flash_attn_ext(ctx0, q, k, v, mask,
                                                 1.0f / std::sqrt((float)head_dim), 0.0f, 0.0f);
-        ggml_flash_attn_ext_set_prec(attn, GGML_PREC_F32);
+        ggml_prec_set_acc(attn, GGML_PREC_F32);
 
         // [head_dim, n_head, n_tokens] is contiguous and identical to the
         // [n_embd, n_tokens] o_proj input.

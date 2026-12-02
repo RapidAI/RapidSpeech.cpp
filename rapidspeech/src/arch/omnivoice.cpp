@@ -2894,7 +2894,7 @@ bool OmniVoiceModel::BuildDiffusionGraph(DiffusionGraphState &gs,
         if (gs.t_attn) {
             v = ggml_clamp(gctx, v, -65504.0f, 65504.0f);
             attn_out = ggml_flash_attn_ext(gctx, q, k, v, gs.t_attn, attn_scale, 0.0f, 0.0f);
-            ggml_flash_attn_ext_set_prec(attn_out, GGML_PREC_F32);
+            ggml_prec_set_acc(attn_out, GGML_PREC_F32);
         } else {
             if (n_head != n_head_kv) {
                 int n_rep = n_head / n_head_kv;
@@ -3274,7 +3274,7 @@ std::vector<float> OmniVoiceModel::RunLLMForwardBatched(
             // sub-Ampere tensor cores that accumulate in FP16.
             v = ggml_clamp(gctx, v, -65504.0f, 65504.0f);
             attn_out = ggml_flash_attn_ext(gctx, q, k, v, t_attn, attn_scale, 0.0f, 0.0f);
-            ggml_flash_attn_ext_set_prec(attn_out, GGML_PREC_F32);
+            ggml_prec_set_acc(attn_out, GGML_PREC_F32);
         } else {
             // Manual attention: q,k,v are already [D, S, Nh/Nkv, B]
             // GQA: repeat KV heads to match query heads

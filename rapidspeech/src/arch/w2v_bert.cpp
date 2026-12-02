@@ -34,7 +34,7 @@ static ggml_tensor *linear(ggml_context *ctx, ggml_tensor *x,
     // Quantized A (Q8_0 etc.) needs F32 accumulation on Metal to hold the
     // 18-layer Conformer error budget; default F16 accumulates too much
     // noise (spk_cond_emb drops to ~33 dB vs f16).
-    ggml_mul_mat_set_prec(y, GGML_PREC_F32);
+    ggml_prec_set_acc(y, GGML_PREC_F32);
     if (b) {
         ggml_tensor *b2 = ggml_reshape_2d(ctx, b, (int64_t)b->ne[0], 1);
         y = ggml_add(ctx, y, b2);
@@ -157,7 +157,7 @@ static ggml_tensor *conformer_layer(ggml_context *ctx, ggml_tensor *x,
 
         ggml_tensor *Qp = ggml_cont(ctx, ggml_permute(ctx, Q, 0, 2, 1, 3));
         ggml_tensor *raw = ggml_mul_mat(ctx, pgde, Qp);
-        ggml_mul_mat_set_prec(raw, GGML_PREC_F32);
+        ggml_prec_set_acc(raw, GGML_PREC_F32);
         raw = ggml_scale(ctx, raw, attn_scale);
         // flash_attn_ext requires the mask in F16, shape [n_kv, n_q, n_heads, 1].
         BD = ggml_cont(ctx, ggml_permute(ctx, raw, 0, 2, 1, 3));
@@ -167,7 +167,7 @@ static ggml_tensor *conformer_layer(ggml_context *ctx, ggml_tensor *x,
     ggml_tensor *attn = ggml_flash_attn_ext(
         ctx, ggml_cont(ctx, Q), ggml_cont(ctx, K),
         ggml_cont(ctx, V), BD, attn_scale, 0.0f, 0.0f);
-    ggml_flash_attn_ext_set_prec(attn, GGML_PREC_F32);
+    ggml_prec_set_acc(attn, GGML_PREC_F32);
 
     attn = ggml_reshape_2d(ctx, attn, D, T);
     attn = linear(ctx, attn, L.attn_o_w, L.attn_o_b);
@@ -180,7 +180,7 @@ static ggml_tensor *conformer_layer(ggml_context *ctx, ggml_tensor *x,
     if (L.conv_pw1_w) {
         ggml_tensor *w2d = ggml_reshape_2d(ctx, L.conv_pw1_w, D, 2 * D);
         ggml_tensor *pw1_out = ggml_mul_mat(ctx, w2d, t);
-        ggml_mul_mat_set_prec(pw1_out, GGML_PREC_F32);
+        ggml_prec_set_acc(pw1_out, GGML_PREC_F32);
 
         ggml_tensor *val  = ggml_view_2d(ctx, pw1_out, D, T, pw1_out->nb[1], 0);
         ggml_tensor *gate = ggml_view_2d(ctx, pw1_out, D, T, pw1_out->nb[1],
@@ -205,7 +205,7 @@ static ggml_tensor *conformer_layer(ggml_context *ctx, ggml_tensor *x,
         if (L.conv_pw2_w) {
             ggml_tensor *pw2w = ggml_reshape_2d(ctx, L.conv_pw2_w, D, D);
             t = ggml_mul_mat(ctx, pw2w, t);
-            ggml_mul_mat_set_prec(t, GGML_PREC_F32);
+            ggml_prec_set_acc(t, GGML_PREC_F32);
         }
         x = ggml_add(ctx, res, t);
     }

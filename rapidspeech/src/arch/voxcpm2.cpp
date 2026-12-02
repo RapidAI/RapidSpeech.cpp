@@ -1182,7 +1182,7 @@ bool VoxCPM2Model::RunBaseLM(VoxCPM2State &state, ggml_backend_sched_t sched)
         const float attn_scale = 1.0f / sqrtf(static_cast<float>(head_dim));
         struct ggml_tensor *attn_out = ggml_flash_attn_ext(
             ctx0, Q, K, V, attn_mask, attn_scale, 0.0f, 0.0f);
-        ggml_flash_attn_ext_set_prec(attn_out, GGML_PREC_F32);
+        ggml_prec_set_acc(attn_out, GGML_PREC_F32);
 
         attn_out = ggml_reshape_2d(ctx0, attn_out, hidden_dim, n_text_tokens);
 
@@ -1469,7 +1469,7 @@ bool VoxCPM2Model::RunScalarQuantization(VoxCPM2State &state, ggml_backend_sched
             const float attn_scale = 1.0f / sqrtf(static_cast<float>(head_dim));
             struct ggml_tensor *attn = ggml_flash_attn_ext(
                 ctx0, Q, K, V, attn_mask, attn_scale, 0.0f, 0.0f);
-            ggml_flash_attn_ext_set_prec(attn, GGML_PREC_F32);
+            ggml_prec_set_acc(attn, GGML_PREC_F32);
             attn = ggml_reshape_2d(ctx0, attn, hidden_dim, n_pos);
             attn = ggml_mul_mat(ctx0, o_w, attn);
             ralm_hidden = ggml_add(ctx0, residual, attn);
@@ -1874,7 +1874,7 @@ bool VoxCPM2Model::RunDiT(VoxCPM2State &state, ggml_backend_sched_t sched,
             const float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
             struct ggml_tensor *attn = ggml_flash_attn_ext(
                 ctx0, Q, K, V, patch_attn_mask, scale, 0.0f, 0.0f);
-            ggml_flash_attn_ext_set_prec(attn, GGML_PREC_F32);
+            ggml_prec_set_acc(attn, GGML_PREC_F32);
             attn = ggml_reshape_2d(ctx0, attn, q_dim, seq_len);
             attn = ggml_mul_mat(ctx0, o_w, attn);
             cur = ggml_add(ctx0, residual, attn);
@@ -2187,7 +2187,7 @@ bool VoxCPM2Model::RunDiT(VoxCPM2State &state, ggml_backend_sched_t sched,
             const float scale = 1.0f / std::sqrt(static_cast<float>(enc_head_dim));
             struct ggml_tensor *attn =
                 ggml_flash_attn_ext(ctx0, Q, K, V, nullptr, scale, 0.0f, 0.0f);
-            ggml_flash_attn_ext_set_prec(attn, GGML_PREC_F32);
+            ggml_prec_set_acc(attn, GGML_PREC_F32);
             attn = ggml_reshape_2d(ctx0, attn, q_dim, seq);
             attn = ggml_mul_mat(ctx0, o_w, attn);
             cur = ggml_add(ctx0, residual, attn);
@@ -2406,7 +2406,7 @@ bool VoxCPM2Model::RunDiT(VoxCPM2State &state, ggml_backend_sched_t sched,
                 const float scale = 1.0f / std::sqrt(static_cast<float>(lm_head_dim));
                 struct ggml_tensor *attn = ggml_flash_attn_ext(
                     ctx0, Q, K, V, causal_mask, scale, 0.0f, 0.0f);
-                ggml_flash_attn_ext_set_prec(attn, GGML_PREC_F32);
+                ggml_prec_set_acc(attn, GGML_PREC_F32);
                 attn = ggml_reshape_2d(ctx0, attn, q_dim, n_pos);
                 attn = ggml_mul_mat(ctx0, o_w, attn);
                 cur = ggml_add(ctx0, residual, attn);
@@ -2676,7 +2676,7 @@ bool VoxCPM2Model::RunDiT(VoxCPM2State &state, ggml_backend_sched_t sched,
                     std::sqrt(static_cast<float>(head_dim));
                 struct ggml_tensor *attn = ggml_flash_attn_ext(
                     ctx0, Q, K_all, V_all, nullptr, scale, 0.0f, 0.0f);
-                ggml_flash_attn_ext_set_prec(attn, GGML_PREC_F32);
+                ggml_prec_set_acc(attn, GGML_PREC_F32);
                 attn = ggml_reshape_2d(ctx0, attn, hidden_dim, 1);
                 attn = ggml_mul_mat(ctx0, o_w, attn);
                 cur = ggml_add(ctx0, residual, attn);

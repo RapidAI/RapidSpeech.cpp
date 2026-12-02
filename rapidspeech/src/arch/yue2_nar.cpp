@@ -256,7 +256,7 @@ ggml_cgraph* YuE2Model::BuildNARGraph(ggml_context* ctx0, int n_nar, int ar_len,
         ggml_tensor* q = ggml_cont(ctx0, ggml_permute(ctx0, Q, 0, 2, 1, 3));
         ggml_tensor* attn = ggml_flash_attn_ext(ctx0, q, k, v, nullptr,
                                                 1.0f / std::sqrt((float)head_dim), 0.0f, 0.0f);
-        ggml_flash_attn_ext_set_prec(attn, GGML_PREC_F32);
+        ggml_prec_set_acc(attn, GGML_PREC_F32);
 
         attn = ggml_reshape_2d(ctx0, attn, n_embd, n_nar);
         cur = ggml_add(ctx0, cur, ggml_mul_mat(ctx0, layer.nar_attn_output, attn));

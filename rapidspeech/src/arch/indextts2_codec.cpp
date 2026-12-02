@@ -93,7 +93,7 @@ static ggml_tensor *linear(ggml_context *ctx, ggml_tensor *x,
                            ggml_tensor *w, ggml_tensor *b) {
     if (!w) return x;
     ggml_tensor *y = ggml_mul_mat(ctx, w, x);
-    ggml_mul_mat_set_prec(y, GGML_PREC_F32);
+    ggml_prec_set_acc(y, GGML_PREC_F32);
     if (b) y = ggml_add(ctx, y, b);
     return y;
 }
@@ -126,7 +126,7 @@ static ggml_tensor *conv1d_im2col(ggml_context *ctx, ggml_tensor *x,
     // exact kokoro_conv_1d_2d operand layout (K fastest, then Cin).
     ggml_tensor *w2d = ggml_reshape_2d(ctx, w, K * C_in, C_out);
     ggml_tensor *y = ggml_mul_mat(ctx, w2d, col);        // [C_out, T_out]
-    ggml_mul_mat_set_prec(y, GGML_PREC_F32);
+    ggml_prec_set_acc(y, GGML_PREC_F32);
     if (b) y = ggml_add(ctx, y, b);
     return y;
 }
