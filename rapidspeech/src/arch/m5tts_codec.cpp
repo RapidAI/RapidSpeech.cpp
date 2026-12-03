@@ -40,7 +40,7 @@ ggml_tensor *mimi_block(ggml_context *c, ggml_cgraph *gf, const MimiBlock &w,
     ggml_tensor *attn = ggml_flash_attn_ext(
         c, q_attn, k_attn, v_attn, mask, 1.0f / std::sqrt((float)hd), 0.0f,
         0.0f);
-    ggml_flash_attn_ext_set_prec(attn, GGML_PREC_F32);
+    ggml_prec_set_acc(attn, GGML_PREC_F32);
     attn = ggml_reshape_2d(c, attn, hd * H, T);
 
     ggml_tensor *proj = graph::linear(c, w.o_w, attn);
