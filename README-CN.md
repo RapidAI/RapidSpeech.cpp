@@ -194,6 +194,7 @@ Qwen3-ASR、Qwen3-TTS。
     [OpenVoice2](docs/openvoice2.md) · [Kokoro](docs/kokoro.md)
   - VAD — [Silero / FireRedVAD](docs/vad.md)
   - 说话人 — [CAMPPlus](docs/campplus.md)
+  - 音乐生成 — [YuE2](docs/yue2.md)（风格 + 歌词 → 48 kHz 立体声歌曲）
 - [浏览器 / WASM 示例](wasm-examples/README.md)
 - [Node.js 示例](node-api-example/README.md)
 
@@ -234,6 +235,8 @@ cmake --build build -j
 - `rs-asr-offline` — 离线 ASR 命令行工具
 - `rs-asr-vad-online` — VAD 切段的伪流式 ASR 命令行工具
 - `rs-asr-online` — 真正的分 chunk 流式 ASR（X-ASR；麦克风或 WAV，实时出字）
+- `audio-jev-offline` 和 `audio-jev-online` — Jev-Tiny 离线音频分类和流式判定，见 [Jev 使用说明](docs/audio-jev.md)
+- `rs-server --jev-model` — 启动 Jev-Tiny HTTP、WebSocket 和 `/jev/` 网页工作台，见 [服务与绑定](docs/audio-jev.md#server-and-browser)
 - `rs-tts-offline` — 离线 TTS 命令行工具
 - `rs-server` — OpenAI 兼容 HTTP API + MCP 服务器（ASR + TTS）
 - `rs-quantize` — 模型量化工具

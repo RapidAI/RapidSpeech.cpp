@@ -38,11 +38,18 @@ struct WhisperMelConfig {
   // STFT frame (480000 samples -> 3001 frames -> 3000), so per-30s-chunk
   // callers (MossTranscribeDiarize) set max_frames = 3000.
   int max_frames  = 0;
+  // Drop the trailing STFT frame unconditionally (log_spec[:, :-1] in HF's
+  // WhisperFeatureExtractor), before the max-8 normalization. R2T2 (and
+  // Qwen3-ASR in general) relies on this: 241600 samples -> 1511 frames ->
+  // 1510, matching the HF processor exactly. Default false preserves the
+  // original Qwen3-ASR bring-up behavior.
+  bool drop_last_frame = false;
 };
 
 class WhisperMelExtractor {
 public:
   explicit WhisperMelExtractor(const WhisperMelConfig &config);
+  WhisperMelExtractor(const WhisperMelConfig &config, std::vector<float> filters);
   ~WhisperMelExtractor();
 
   /**

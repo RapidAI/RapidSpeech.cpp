@@ -1,0 +1,43 @@
+{
+  "comment": "Benchmark matrix. run_matrix.py expands models × backends × threads × surfaces. CPU backends sweep threads; GPU backends pin threads to 4 (host-side threads barely matter there).",
+  "defaults": {
+    "runs_asr": 5,
+    "runs_tts": 5,
+    "runs_tts_cli": 3,
+    "gpu_threads": [4],
+    "cpu_threads": [4, 8, 16]
+  },
+  "asr": [
+    {
+      "id": "funasr-nano:q4_k_m",
+      "audio": "benchmarks/datasets/zh-news-15s.wav",
+      "ref_text": "benchmarks/datasets/zh-news-15s.ref.txt"
+    },
+    {
+      "id": "sense-voice:q4_k_m",
+      "audio": "benchmarks/datasets/zh-news-15s.wav",
+      "ref_text": "benchmarks/datasets/zh-news-15s.ref.txt"
+    },
+    {
+      "id": "xasr:q4_k_m",
+      "audio": "benchmarks/datasets/zh-news-15s.wav",
+      "ref_text": "benchmarks/datasets/zh-news-15s.ref.txt"
+    }
+  ],
+  "tts": [
+    {
+      "id": "kokoro-zh:q8_0",
+      "voice": "zf_001",
+      "text_file": "benchmarks/datasets/zh-sentences.txt",
+      "lang": "zh"
+    },
+    {
+      "id": "omnivoice:q4_k_m",
+      "text_file": "benchmarks/datasets/zh-sentences.txt",
+      "lang": "Chinese",
+      "runs_tts": 3,
+      "cpu_threads": [4, 8],
+      "comment": "diffusion TTS, slow on CPU — reduced runs/threads to keep wall time sane"
+    }
+  ]
+}

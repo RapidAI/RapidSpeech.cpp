@@ -3,6 +3,9 @@
 #include "arch/cosyvoice3.h"
 #endif
 #include "arch/xasr.h"
+#if !defined(__EMSCRIPTEN__) || defined(RS_WASM_T2M)
+#include "arch/yue2.h"
+#endif
 #include "ggml-backend.h"
 #include "utils/rs_log.h"
 #include <chrono>
@@ -420,6 +423,90 @@ int RSProcessor::GetAudioOutput(float **out_data) {
   int n = static_cast<int>(tts_audio_buf_.size()) - tts_audio_read_pos_;
   tts_audio_read_pos_ = static_cast<int>(tts_audio_buf_.size());
   return n;
+}
+
+void RSProcessor::SetMusicParams(const MusicParams &params) {
+  music_params_ = params;
+  music_params_set_ = true;
+}
+
+int RSProcessor::PushMusicText(const char *style, const char *lyrics) {
+#if defined(__EMSCRIPTEN__) && !defined(RS_WASM_T2M)
+  (void)style;
+  (void)lyrics;
+  RS_LOG_ERR("PushMusicText: not available in this WASM build");
+  return -1;
+#else
+  if (!model_ || !state_) {
+    return -1;
+  }
+  auto *yue2_model = dynamic_cast<yue2::YuE2Model *>(model_.get());
+  if (!yue2_model) {
+    std::cerr << "[PushMusicText] ERROR: Called on non-YuE2 model\n";
+    return -1;
+  }
+  yue2_model->SetMusicInput(style ? style : "", lyrics ? lyrics : "");
+  return 0;
+#endif
+}
+
+int RSProcessor::GenerateMusic() {
+#if defined(__EMSCRIPTEN__) && !defined(RS_WASM_T2M)
+  RS_LOG_ERR("GenerateMusic: not available in this WASM build");
+  return -1;
+#else
+  if (!model_ || !state_ || !sched_) {
+    return -1;
+  }
+
+  // Cast to YuE2Model to access music generation methods
+  auto* yue2_model = dynamic_cast<yue2::YuE2Model*>(model_.get());
+  if (!yue2_model) {
+    std::cerr << "[GenerateMusic] ERROR: Called on non-YuE2 model\n";
+    return -1;
+  }
+
+  // Apply generation parameters set via the C API, keeping the model's own
+  // values for anything the caller did not override (notably a negative seed,
+  // which means "stay nondeterministic"). These tune the semantic (codec)
+  // stage; the plan stage keeps the protocol's ABC defaults.
+  if (music_params_set_) {
+    yue2::YuE2Model::GenParams gp = yue2_model->GetGenParams();
+    if (music_params_.seed >= 0) {
+      gp.seed = static_cast<uint32_t>(music_params_.seed);
+    }
+    gp.semantic.temperature = music_params_.temperature;
+    gp.semantic.top_p = music_params_.top_p;
+    gp.semantic.top_k = music_params_.top_k;
+    gp.semantic.repetition_penalty = music_params_.repetition_penalty;
+    gp.semantic.max_tokens = music_params_.max_tokens;
+    gp.ode_steps = music_params_.ode_steps;
+    yue2_model->SetGenParams(gp);
+  }
+
+  // Generate music via the three-stage pipeline
+  bool ok = yue2_model->Generate(*state_, sched_);
+  if (!ok) {
+    std::cerr << "[GenerateMusic] ERROR: YuE2 Generate() failed\n";
+    return -1;
+  }
+
+  // Retrieve generated audio from YuE2Model
+  std::vector<float> pcm_out;
+  int sample_rate = 0;
+  if (!yue2_model->GetAudio(*state_, pcm_out, sample_rate) || pcm_out.empty()) {
+    std::cerr << "[GenerateMusic] ERROR: YuE2 GetAudio() failed or returned empty audio\n";
+    return -1;
+  }
+
+  // Store audio in TTS buffer for retrieval via GetAudioOutput
+  tts_audio_buf_ = std::move(pcm_out);
+  tts_audio_read_pos_ = 0;
+
+  std::cout << "[GenerateMusic] Generated " << tts_audio_buf_.size()
+            << " samples at " << sample_rate << " Hz\n";
+  return 0;
+#endif
 }
 
 // CircularBuffer implementation...

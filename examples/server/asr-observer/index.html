@@ -1,0 +1,832 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RapidSpeech ASR Observer</title>
+<style>
+  :root {
+    --bg:#111318;
+    --panel:#181b22;
+    --panel2:#101217;
+    --line:#2a303b;
+    --fg:#edf0f4;
+    --mut:#9ca7b6;
+    --blue:#6aa9ff;
+    --teal:#3cc7b7;
+    --green:#48c774;
+    --amber:#d7a83f;
+    --red:#f36b6b;
+    --violet:#b59cff;
+  }
+  * { box-sizing:border-box; }
+  body {
+    margin:0;
+    color:var(--fg);
+    background:var(--bg);
+    font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  header {
+    min-height:56px;
+    padding:10px 16px;
+    border-bottom:1px solid var(--line);
+    background:#161922;
+    display:flex;
+    align-items:center;
+    gap:14px;
+    flex-wrap:wrap;
+  }
+  h1 {
+    margin:0;
+    font-size:15px;
+    font-weight:650;
+    letter-spacing:0;
+  }
+  main {
+    max-width:1440px;
+    margin:0 auto;
+    padding:14px;
+    display:grid;
+    grid-template-columns:360px minmax(0,1fr);
+    gap:14px;
+  }
+  section, .panel {
+    background:var(--panel);
+    border:1px solid var(--line);
+    border-radius:8px;
+  }
+  section { padding:12px; }
+  h2 {
+    margin:0 0 10px;
+    font-size:11px;
+    font-weight:700;
+    letter-spacing:.08em;
+    text-transform:uppercase;
+    color:var(--mut);
+  }
+  label {
+    display:block;
+    margin:8px 0 4px;
+    color:var(--mut);
+    font-size:11px;
+    text-transform:uppercase;
+    letter-spacing:.04em;
+  }
+  input, select, button {
+    font:inherit;
+  }
+  input, select {
+    width:100%;
+    color:var(--fg);
+    background:var(--panel2);
+    border:1px solid var(--line);
+    border-radius:6px;
+    padding:8px 9px;
+    outline:none;
+  }
+  input:focus, select:focus {
+    border-color:var(--blue);
+  }
+  button {
+    color:#071015;
+    background:var(--teal);
+    border:0;
+    border-radius:6px;
+    padding:8px 12px;
+    font-weight:700;
+    cursor:pointer;
+    white-space:nowrap;
+  }
+  button.secondary {
+    color:var(--fg);
+    background:#2d3440;
+  }
+  button.danger {
+    color:#fff;
+    background:#7b3539;
+  }
+  button:disabled {
+    opacity:.48;
+    cursor:not-allowed;
+  }
+  .topspacer { flex:1; }
+  .statusline {
+    color:var(--mut);
+    font-size:12px;
+    display:flex;
+    align-items:center;
+    gap:8px;
+  }
+  .dot {
+    width:9px;
+    height:9px;
+    border-radius:50%;
+    background:var(--red);
+    display:inline-block;
+  }
+  .dot.running { background:var(--green); }
+  .dot.connecting, .dot.stopping { background:var(--amber); }
+  .actions {
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    gap:8px;
+    margin-top:12px;
+  }
+  .grid2 {
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    gap:8px;
+  }
+  .grid3 {
+    display:grid;
+    grid-template-columns:1fr 1fr 1fr;
+    gap:8px;
+  }
+  .stack {
+    display:grid;
+    gap:14px;
+  }
+  .metrics {
+    display:grid;
+    grid-template-columns:repeat(6,minmax(130px,1fr));
+    gap:10px;
+  }
+  .metric {
+    background:var(--panel2);
+    border:1px solid var(--line);
+    border-radius:8px;
+    padding:9px 10px;
+    min-height:58px;
+  }
+  .metric .name {
+    color:var(--mut);
+    font-size:10px;
+    text-transform:uppercase;
+    letter-spacing:.08em;
+  }
+  .metric .value {
+    margin-top:4px;
+    font-size:18px;
+    font-weight:700;
+    font-variant-numeric:tabular-nums;
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+  .metric .small {
+    margin-top:1px;
+    color:var(--mut);
+    font-size:11px;
+    font-variant-numeric:tabular-nums;
+  }
+  .canvas-panel {
+    padding:12px;
+  }
+  .video-box {
+    position:relative;
+    overflow:hidden;
+    min-height:220px;
+    background:#07090d;
+    border:1px solid var(--line);
+    border-radius:6px;
+    display:grid;
+    place-items:center;
+  }
+  .video-box img {
+    display:block;
+    width:100%;
+    max-height:420px;
+    object-fit:contain;
+    background:#07090d;
+  }
+  .video-box .empty {
+    color:var(--mut);
+    font-size:13px;
+  }
+  canvas {
+    display:block;
+    width:100%;
+    height:150px;
+    background:#0c0f14;
+    border:1px solid var(--line);
+    border-radius:6px;
+  }
+  #rssCanvas { height:220px; }
+  .toolbar {
+    display:flex;
+    align-items:center;
+    gap:8px;
+    flex-wrap:wrap;
+    margin-bottom:10px;
+  }
+  .toolbar .push { flex:1; }
+  .switch {
+    display:flex;
+    align-items:center;
+    gap:7px;
+    color:var(--mut);
+    user-select:none;
+  }
+  .switch input {
+    width:auto;
+  }
+  .range {
+    width:120px;
+  }
+  .transcript {
+    min-height:260px;
+    max-height:460px;
+    overflow:auto;
+    background:#0c0f14;
+    border:1px solid var(--line);
+    border-radius:6px;
+    padding:8px;
+  }
+  .line {
+    border-left:2px solid var(--line);
+    padding:7px 9px;
+    margin:0 0 7px;
+    background:#11151c;
+    border-radius:0 6px 6px 0;
+  }
+  .line.final { border-left-color:var(--green); }
+  .line.partial { border-left-color:var(--amber); color:#f3d18a; }
+  .line.error { border-left-color:var(--red); color:#ffb1b1; }
+  .line .meta {
+    color:var(--mut);
+    font-size:11px;
+    margin-bottom:3px;
+    font-variant-numeric:tabular-nums;
+  }
+  .alerts {
+    display:grid;
+    gap:7px;
+  }
+  .alert {
+    padding:8px 9px;
+    background:#271f14;
+    color:#f0c36a;
+    border:1px solid #5e4920;
+    border-radius:6px;
+  }
+  .alert.error {
+    background:#2b1719;
+    color:#ffb4b4;
+    border-color:#6f3137;
+  }
+  .log {
+    height:190px;
+    overflow:auto;
+    white-space:pre-wrap;
+    word-break:break-word;
+    color:var(--mut);
+    background:#0c0f14;
+    border:1px solid var(--line);
+    border-radius:6px;
+    padding:8px;
+    font:11px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  .muted { color:var(--mut); }
+  .pill {
+    display:inline-flex;
+    align-items:center;
+    height:24px;
+    padding:0 8px;
+    color:var(--mut);
+    background:var(--panel2);
+    border:1px solid var(--line);
+    border-radius:6px;
+    font-size:11px;
+    font-variant-numeric:tabular-nums;
+  }
+  @media (max-width:1040px) {
+    main { grid-template-columns:1fr; }
+    .metrics { grid-template-columns:repeat(3,minmax(120px,1fr)); }
+  }
+  @media (max-width:640px) {
+    main { padding:10px; }
+    .metrics, .grid2, .grid3 { grid-template-columns:1fr; }
+    .actions { grid-template-columns:1fr; }
+    canvas { height:130px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>RapidSpeech ASR Observer</h1>
+  <div class="statusline"><span id="statusDot" class="dot"></span><span id="statusText">idle</span></div>
+  <span id="eventState" class="pill">events disconnected</span>
+  <div class="topspacer"></div>
+  <span id="sessionClock" class="pill">00:00:00</span>
+</header>
+
+<main>
+  <aside class="stack">
+    <section>
+      <h2>Session</h2>
+      <label for="source">Source URL or file path</label>
+      <input id="source" autocomplete="off" placeholder="https://... or /path/audio.wav">
+      <label for="observerBase">observer HTTP base</label>
+      <input id="observerBase" value="http://127.0.0.1:8090">
+      <div class="grid2">
+        <div>
+          <label for="mode">ASR endpoint</label>
+          <select id="mode">
+            <option value="stream">/asr/stream</option>
+            <option value="vad">/asr/vad</option>
+          </select>
+        </div>
+        <div>
+          <label for="chunkLen">chunk_len</label>
+          <select id="chunkLen">
+            <option>16</option>
+            <option selected>32</option>
+            <option>48</option>
+            <option>96</option>
+          </select>
+        </div>
+      </div>
+      <label for="rsWs">rs-server WS base</label>
+      <input id="rsWs" value="ws://127.0.0.1:8081">
+      <div class="grid2">
+        <div>
+          <label for="rsPid">rs-server PID</label>
+          <input id="rsPid" value="auto">
+        </div>
+        <div>
+          <label for="chunkMs">PCM chunk ms</label>
+          <input id="chunkMs" value="200">
+        </div>
+      </div>
+      <div class="grid3">
+        <div>
+          <label for="sourceIdle">source idle s</label>
+          <input id="sourceIdle" value="30">
+        </div>
+        <div>
+          <label for="asrIdle">ASR idle s</label>
+          <input id="asrIdle" value="180">
+        </div>
+        <div>
+          <label for="leakWarn">MB/h warn</label>
+          <input id="leakWarn" value="200">
+        </div>
+      </div>
+      <div class="grid2">
+        <div>
+          <label for="vadThreshold">VAD threshold</label>
+          <input id="vadThreshold" value="0.5">
+        </div>
+        <div>
+          <label for="vadEndSilenceMs">VAD silence ms</label>
+          <input id="vadEndSilenceMs" value="600">
+        </div>
+      </div>
+      <div class="grid2">
+        <div>
+          <label for="vadPartialMs">VAD partial ms</label>
+          <input id="vadPartialMs" value="600">
+        </div>
+        <div>
+          <label for="vadMinSegmentMs">VAD min seg ms</label>
+          <input id="vadMinSegmentMs" value="500">
+        </div>
+      </div>
+      <div class="grid2">
+        <div>
+          <label for="vadMaxSegmentMs">VAD max seg ms</label>
+          <input id="vadMaxSegmentMs" value="0">
+        </div>
+      </div>
+      <label for="ffmpegExtra">ffmpeg extra args</label>
+      <input id="ffmpegExtra" placeholder="-headers ...">
+      <div class="toolbar" style="margin-top:10px">
+        <label class="switch"><input id="realtime" type="checkbox" checked> pace</label>
+        <label class="switch"><input id="twoPass" type="checkbox"> two pass</label>
+        <label class="switch"><input id="ctcPrecheck" type="checkbox"> CTC precheck</label>
+        <label class="switch"><input id="videoPreview" type="checkbox" checked> video preview</label>
+        <label class="switch"><input id="playAudio" type="checkbox"> monitor audio</label>
+        <input id="volume" class="range" type="range" min="0" max="1" step="0.05" value="0.35">
+      </div>
+      <div class="grid2">
+        <div>
+          <label for="videoFps">video fps</label>
+          <input id="videoFps" value="2">
+        </div>
+        <div>
+          <label for="videoWidth">video width</label>
+          <input id="videoWidth" value="640">
+        </div>
+      </div>
+      <div class="actions">
+        <button id="startBtn" onclick="startSession()">Start</button>
+        <button id="stopBtn" class="danger" onclick="stopSession()" disabled>Stop</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Alerts</h2>
+      <div id="alerts" class="alerts"><div class="muted">No alerts</div></div>
+    </section>
+
+    <section>
+      <h2>Log</h2>
+      <div id="log" class="log"></div>
+    </section>
+  </aside>
+
+  <div class="stack">
+    <div class="metrics">
+      <div class="metric"><div class="name">audio</div><div id="mAudio" class="value">0.0s</div><div id="mAudioSub" class="small">0.0 MB</div></div>
+      <div class="metric"><div class="name">level</div><div id="mLevel" class="value">-120 dB</div><div id="mPeak" class="small">peak -120 dB</div></div>
+      <div class="metric"><div class="name">rs-server RSS</div><div id="mRsRss" class="value">n/a</div><div id="mRsCpu" class="small">cpu n/a</div></div>
+      <div class="metric"><div class="name">ffmpeg RSS</div><div id="mFfRss" class="value">n/a</div><div id="mFfCpu" class="small">cpu n/a</div></div>
+      <div class="metric"><div class="name">ASR idle</div><div id="mAsrIdle" class="value">0s</div><div id="mSrcIdle" class="small">source 0s</div></div>
+      <div class="metric"><div class="name">RSS slope</div><div id="mSlope" class="value">n/a</div><div id="mFfSlope" class="small">ffmpeg n/a</div></div>
+    </div>
+
+    <section>
+      <div class="toolbar">
+        <h2 style="margin:0">Live Video Preview</h2>
+        <span class="push"></span>
+        <span id="videoInfo" class="pill">waiting for frames</span>
+      </div>
+      <div class="video-box">
+        <img id="videoFrame" alt="Live video preview" style="display:none">
+        <div id="videoEmpty" class="empty">Start a session to see video frames</div>
+      </div>
+    </section>
+
+    <section class="canvas-panel">
+      <div class="toolbar">
+        <h2 style="margin:0">Source Audio</h2>
+        <span class="push"></span>
+        <span id="audioInfo" class="pill">16 kHz mono PCM</span>
+      </div>
+      <canvas id="waveCanvas" width="1200" height="220"></canvas>
+    </section>
+
+    <section>
+      <div class="toolbar">
+        <h2 style="margin:0">Transcript</h2>
+        <span class="push"></span>
+        <button class="secondary" onclick="clearTranscript()">Clear</button>
+      </div>
+      <div id="partial" class="line partial" style="display:none"></div>
+      <div id="transcript" class="transcript"><div class="muted">Waiting for transcript events</div></div>
+    </section>
+
+    <section class="canvas-panel">
+      <div class="toolbar">
+        <h2 style="margin:0">Process Memory</h2>
+        <span class="push"></span>
+        <span class="pill" style="color:var(--blue)">rs-server</span>
+        <span class="pill" style="color:var(--violet)">ffmpeg</span>
+      </div>
+      <canvas id="rssCanvas" width="1200" height="320"></canvas>
+    </section>
+  </div>
+</main>
+
+<script>
+const state = {
+  status: "idle",
+  startedAt: 0,
+  metrics: [],
+  audioCtx: null,
+  playAt: 0,
+  lastPcm: new Int16Array(0),
+  finalCount: 0,
+  partialText: ""
+};
+
+function $(id) { return document.getElementById(id); }
+function initBaseUrls() {
+  if (location.protocol === "http:" || location.protocol === "https:") {
+    $("observerBase").value = location.origin;
+  }
+}
+function apiBase() {
+  return $("observerBase").value.replace(/\/$/, "");
+}
+function apiUrl(path) {
+  return apiBase() + path;
+}
+function fmtClock(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const h = String(Math.floor(sec / 3600)).padStart(2, "0");
+  const m = String(Math.floor((sec % 3600) / 60)).padStart(2, "0");
+  const s = String(sec % 60).padStart(2, "0");
+  return `${h}:${m}:${s}`;
+}
+function addLog(message) {
+  const t = new Date().toLocaleTimeString();
+  $("log").textContent += `[${t}] ${message}\n`;
+  $("log").scrollTop = $("log").scrollHeight;
+}
+function setStatus(status) {
+  state.status = status;
+  $("statusText").textContent = status;
+  $("statusDot").className = "dot " + status;
+  $("startBtn").disabled = status !== "idle";
+  $("stopBtn").disabled = status === "idle";
+  if (status === "running" && !state.startedAt) state.startedAt = Date.now();
+  if (status === "idle") state.startedAt = 0;
+}
+function readConfig() {
+  return {
+    source: $("source").value.trim(),
+    mode: $("mode").value,
+    rs_ws: $("rsWs").value.trim(),
+    rs_pid: $("rsPid").value.trim() || "auto",
+    chunk_len: Number($("chunkLen").value),
+    chunk_ms: Number($("chunkMs").value),
+    realtime: $("realtime").checked,
+    vad_threshold: Number($("vadThreshold").value),
+    vad_end_silence_ms: Number($("vadEndSilenceMs").value),
+    vad_partial_ms: Number($("vadPartialMs").value),
+    vad_min_segment_ms: Number($("vadMinSegmentMs").value),
+    vad_max_segment_ms: Number($("vadMaxSegmentMs").value),
+    two_pass: $("twoPass").checked,
+    ctc_precheck: $("ctcPrecheck").checked,
+    video_preview: $("videoPreview").checked,
+    video_fps: Number($("videoFps").value),
+    video_width: Number($("videoWidth").value),
+    source_idle_warn_s: Number($("sourceIdle").value),
+    asr_idle_warn_s: Number($("asrIdle").value),
+    leak_warn_mb_per_hour: Number($("leakWarn").value),
+    ffmpeg_extra: $("ffmpegExtra").value.trim()
+  };
+}
+async function startSession() {
+  const cfg = readConfig();
+  if (!cfg.source) {
+    addAlert("error", "source is required");
+    return;
+  }
+  $("alerts").innerHTML = '<div class="muted">No alerts</div>';
+  clearTranscript();
+  const res = await fetch(apiUrl("/api/start"), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(cfg)
+  });
+  const data = await res.json();
+  if (!data.ok) addAlert("error", data.error || "start failed");
+}
+async function stopSession() {
+  await fetch(apiUrl("/api/stop"), { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+}
+
+function connectEvents() {
+  const es = new EventSource(apiUrl("/api/events"));
+  es.onopen = () => { $("eventState").textContent = "events connected"; };
+  es.onerror = () => { $("eventState").textContent = "events reconnecting"; };
+  es.addEventListener("state", ev => {
+    const snap = JSON.parse(ev.data);
+    setStatus(snap.status || "idle");
+    if (snap.config) {
+      for (const [k, v] of Object.entries(snap.config)) {
+        if (k === "source") $("source").value = v || "";
+        if (k === "mode") $("mode").value = v || "stream";
+        if (k === "rs_ws") $("rsWs").value = v || $("rsWs").value;
+        if (k === "rs_pid") $("rsPid").value = v || "auto";
+      }
+    }
+  });
+  es.addEventListener("status", ev => setStatus(JSON.parse(ev.data).status));
+  es.addEventListener("log", ev => addLog(JSON.parse(ev.data).message));
+  es.addEventListener("alert", ev => {
+    const item = JSON.parse(ev.data);
+    addAlert(item.level, item.message);
+  });
+  es.addEventListener("audio", ev => onAudio(JSON.parse(ev.data)));
+  es.addEventListener("video", ev => onVideo(JSON.parse(ev.data)));
+  es.addEventListener("transcript", ev => onTranscript(JSON.parse(ev.data)));
+  es.addEventListener("metrics", ev => onMetrics(JSON.parse(ev.data)));
+}
+
+function addAlert(level, message) {
+  if ($("alerts").querySelector(".muted")) $("alerts").innerHTML = "";
+  const div = document.createElement("div");
+  div.className = "alert " + (level === "error" ? "error" : "");
+  div.textContent = `${new Date().toLocaleTimeString()} ${message}`;
+  $("alerts").prepend(div);
+  while ($("alerts").children.length > 8) $("alerts").lastChild.remove();
+}
+
+function b64ToI16(b64) {
+  const raw = atob(b64);
+  const buf = new ArrayBuffer(raw.length);
+  const u8 = new Uint8Array(buf);
+  for (let i = 0; i < raw.length; i++) u8[i] = raw.charCodeAt(i);
+  return new Int16Array(buf);
+}
+function ensureAudio(sampleRate) {
+  if (state.audioCtx) return state.audioCtx;
+  state.audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate });
+  state.playAt = state.audioCtx.currentTime + 0.12;
+  return state.audioCtx;
+}
+function playPcm(i16, sampleRate) {
+  if (!$("playAudio").checked) return;
+  const ctx = ensureAudio(sampleRate);
+  const f32 = new Float32Array(i16.length);
+  const gain = Number($("volume").value || 0.35);
+  for (let i = 0; i < i16.length; i++) f32[i] = (i16[i] / 32768) * gain;
+  const buf = ctx.createBuffer(1, f32.length, sampleRate);
+  buf.copyToChannel(f32, 0);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(ctx.destination);
+  state.playAt = Math.max(state.playAt, ctx.currentTime + 0.03);
+  src.start(state.playAt);
+  state.playAt += buf.duration;
+}
+function onAudio(data) {
+  const i16 = b64ToI16(data.pcm_b64);
+  state.lastPcm = i16;
+  playPcm(i16, data.sample_rate);
+  $("mAudio").textContent = `${Number(data.audio_sec).toFixed(1)}s`;
+  $("mLevel").textContent = `${data.rms_db} dB`;
+  $("mPeak").textContent = `peak ${data.peak_db} dB`;
+  drawWave(i16, data.rms_db, data.peak_db);
+}
+function onVideo(data) {
+  const img = $("videoFrame");
+  img.src = `data:image/jpeg;base64,${data.jpg_b64}`;
+  img.style.display = "block";
+  $("videoEmpty").style.display = "none";
+  const t = new Date((data.time || Date.now() / 1000) * 1000).toLocaleTimeString();
+  $("videoInfo").textContent = `frame ${data.frame} · ${t}`;
+}
+function drawWave(i16, rmsDb, peakDb) {
+  const c = $("waveCanvas");
+  const dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== Math.floor(w * dpr) || c.height !== Math.floor(h * dpr)) {
+    c.width = Math.floor(w * dpr); c.height = Math.floor(h * dpr);
+  }
+  const ctx = c.getContext("2d");
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,w,h);
+  ctx.fillStyle = "#0c0f14";
+  ctx.fillRect(0,0,w,h);
+  ctx.strokeStyle = "#27303b";
+  ctx.lineWidth = 1;
+  for (let y = 0; y <= h; y += h / 4) {
+    ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(w,y); ctx.stroke();
+  }
+  ctx.strokeStyle = "#3cc7b7";
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  const mid = h / 2;
+  const step = Math.max(1, Math.floor(i16.length / w));
+  for (let x = 0; x < w; x++) {
+    const start = x * step;
+    let min = 0, max = 0;
+    for (let j = 0; j < step && start + j < i16.length; j++) {
+      const v = i16[start + j] / 32768;
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    const y1 = mid - max * mid * 0.9;
+    const y2 = mid - min * mid * 0.9;
+    ctx.moveTo(x, y1); ctx.lineTo(x, y2);
+  }
+  ctx.stroke();
+  ctx.fillStyle = "#9ca7b6";
+  ctx.font = "12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
+  ctx.fillText(`rms ${rmsDb} dB  peak ${peakDb} dB`, 10, 20);
+}
+
+function onTranscript(data) {
+  if (data.type === "ready") {
+    addLog("ASR ready");
+    return;
+  }
+  if (data.type === "error") {
+    addTranscriptLine("error", data.error || "ASR error", data);
+    return;
+  }
+  if (data.type === "partial") {
+    const text = data.text || "";
+    state.partialText = text;
+    const p = $("partial");
+    p.style.display = "block";
+    p.innerHTML = `<div class="meta">${metaText(data)}</div>${escapeHtml(text || "(listening)")}`;
+    return;
+  }
+  if (data.type === "final") {
+    state.partialText = "";
+    $("partial").style.display = "none";
+    addTranscriptLine("final", data.text || "", data);
+  }
+}
+function addTranscriptLine(kind, text, data) {
+  const box = $("transcript");
+  if (box.querySelector(".muted")) box.innerHTML = "";
+  const div = document.createElement("div");
+  div.className = "line " + kind;
+  div.innerHTML = `<div class="meta">${metaText(data)}</div>${escapeHtml(text)}`;
+  box.insertBefore(div, box.firstChild);
+  box.scrollTop = 0;
+  while (box.children.length > 220) box.lastChild.remove();
+}
+function metaText(data) {
+  const t = new Date((data.time || Date.now() / 1000) * 1000).toLocaleTimeString();
+  const seg = data.segment !== undefined ? ` segment ${data.segment}` : "";
+  return `${t} ${data.type || ""}${seg}`;
+}
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+}
+function clearTranscript() {
+  state.finalCount = 0;
+  state.partialText = "";
+  $("partial").style.display = "none";
+  $("transcript").innerHTML = '<div class="muted">Waiting for transcript events</div>';
+}
+
+function onMetrics(m) {
+  state.metrics.push(m);
+  if (state.metrics.length > 900) state.metrics.shift();
+  $("mAudio").textContent = `${Number(m.audio_sec || 0).toFixed(1)}s`;
+  $("mAudioSub").textContent = `${Number(m.audio_mb || 0).toFixed(2)} MB`;
+  $("mAsrIdle").textContent = `${Number(m.last_asr_age_s || 0).toFixed(0)}s`;
+  $("mSrcIdle").textContent = `source ${Number(m.last_audio_age_s || 0).toFixed(0)}s`;
+  fillProc("mRsRss", "mRsCpu", m.rs_server);
+  fillProc("mFfRss", "mFfCpu", m.ffmpeg);
+  $("mSlope").textContent = m.rs_rss_slope_mb_h == null ? "n/a" : `${m.rs_rss_slope_mb_h} MB/h`;
+  $("mFfSlope").textContent = m.ffmpeg_rss_slope_mb_h == null ? "ffmpeg n/a" : `ffmpeg ${m.ffmpeg_rss_slope_mb_h} MB/h`;
+  drawRss();
+}
+function fillProc(rssId, cpuId, proc) {
+  if (!proc || !proc.alive) {
+    $(rssId).textContent = "n/a";
+    $(cpuId).textContent = "cpu n/a";
+    return;
+  }
+  $(rssId).textContent = `${proc.rss_mb} MB`;
+  $(cpuId).textContent = `cpu ${proc.cpu_pct}% pid ${proc.pid}`;
+}
+function drawRss() {
+  const c = $("rssCanvas");
+  const dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== Math.floor(w * dpr) || c.height !== Math.floor(h * dpr)) {
+    c.width = Math.floor(w * dpr); c.height = Math.floor(h * dpr);
+  }
+  const ctx = c.getContext("2d");
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,w,h);
+  ctx.fillStyle = "#0c0f14";
+  ctx.fillRect(0,0,w,h);
+  const vals = [];
+  for (const m of state.metrics) {
+    if (m.rs_server && m.rs_server.rss_mb != null) vals.push(m.rs_server.rss_mb);
+    if (m.ffmpeg && m.ffmpeg.rss_mb != null) vals.push(m.ffmpeg.rss_mb);
+  }
+  const max = Math.max(64, ...vals) * 1.15;
+  ctx.strokeStyle = "#27303b";
+  ctx.lineWidth = 1;
+  ctx.fillStyle = "#9ca7b6";
+  ctx.font = "11px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
+  for (let i = 0; i <= 4; i++) {
+    const y = (h - 24) * i / 4 + 8;
+    ctx.beginPath(); ctx.moveTo(42,y); ctx.lineTo(w-8,y); ctx.stroke();
+    const label = `${Math.round(max * (1 - i / 4))} MB`;
+    ctx.fillText(label, 6, y + 4);
+  }
+  drawMetricLine(ctx, "rs_server", "#6aa9ff", max, w, h);
+  drawMetricLine(ctx, "ffmpeg", "#b59cff", max, w, h);
+}
+function drawMetricLine(ctx, key, color, max, w, h) {
+  const data = state.metrics.filter(m => m[key] && m[key].rss_mb != null);
+  if (data.length < 2) return;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  const left = 42, right = w - 8, top = 8, bottom = h - 24;
+  data.forEach((m, idx) => {
+    const x = left + (right - left) * idx / Math.max(1, data.length - 1);
+    const y = bottom - (bottom - top) * (m[key].rss_mb / max);
+    if (idx === 0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+  });
+  ctx.stroke();
+}
+
+setInterval(() => {
+  if (state.startedAt) $("sessionClock").textContent = fmtClock((Date.now() - state.startedAt) / 1000);
+  else $("sessionClock").textContent = "00:00:00";
+}, 1000);
+window.addEventListener("resize", () => {
+  drawWave(state.lastPcm, $("mLevel").textContent.replace(" dB",""), $("mPeak").textContent.replace("peak ","").replace(" dB",""));
+  drawRss();
+});
+initBaseUrls();
+connectEvents();
+drawWave(new Int16Array(0), -120, -120);
+drawRss();
+</script>
+</body>
+</html>

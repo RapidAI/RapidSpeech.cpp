@@ -168,6 +168,12 @@ static bool rs_model_quantize(const std::string &fname_inp,
       "indextts2\\.gpt\\..*pos_embedding\\.emb\\.weight",
       "indextts2\\.gpt\\.mel_head\\.weight",
       "indextts2\\.gpt\\.text_head\\.weight",
+      // ---- IndexTTS-2.5 ----
+      // spk_emb_proj (192→1280) and lang_embedding (107×1280) are read back
+      // to the host in RunAR25 (tensor_get_f32) — quantized tables read as
+      // zeros there and the speaker/language conditioning collapses.
+      "indextts2\\.gpt\\.spk_emb_proj\\..*",
+      "indextts2\\.gpt\\.lang_embedding\\.weight",
       // Conformer/Perceiver conditioning + semantic_codec + campplus + w2v_bert
       // run through ggml_conv / dup / concat graphs that don't accept quantized
       // weights, and run once per request (voice cloning) so quantizing them
@@ -181,9 +187,12 @@ static bool rs_model_quantize(const std::string &fname_inp,
       // w2v-bert Conformer: quantize the attn (q/k/v/o) and FFN (fc1/fc2)
       // linears; skip the conv module (depthwise/pointwise), relative-position
       // embedding, and feature projection. (1D layer-norms auto-skip on ndim.)
-      "indextts2\\.w2v_bert\\..*\\.conv\\..*",
-      "indextts2\\.w2v_bert\\..*\\.dist_emb\\.weight",
-      "indextts2\\.w2v_bert\\.fp\\..*",
+      //
+      // NOTE (2.5, 2026-08-17): the 18-layer Conformer accumulates quant
+      // error badly — q8_0 already drops spk_cond_emb to ~33 dB vs f16 and
+      // q4_k_m to ~8 dB, which collapses voice-cloning timbre. Keep the whole
+      // w2v-bert at source precision (f16); it is a fixed 871 MB.
+      "indextts2\\.w2v_bert\\..*",
       "indextts2\\.spk_matrix", "indextts2\\.emo_matrix",
       "indextts2\\.w2v\\..*",
       // S2Mel DiT: quantize the transformer.layers attn/ffn linears (the bulk of
@@ -194,6 +203,16 @@ static bool rs_model_quantize(const std::string &fname_inp,
       "indextts2\\.s2mel\\..*length_regulator.*",
       "indextts2\\.s2mel\\..*embedder\\.weight",
       "indextts2\\.s2mel\\..*embedding\\.weight",
+      // ---- IndexTTS-2.5 EnhancedCodec (codec.pth) ----
+      // The whole codec stays at source precision: the ConvNeXt depthwise
+      // kernels need the F16 ggml_conv_1d_dw path, the 3D conv1d kernels
+      // (embed [7,Cin,Cout], down/up [3,Cin,Cout]) are reshaped to
+      // [K*Cin, Cout] at runtime so quantizing in the stored layout scrambles
+      // the block tiling (kokoro conv-2D trap), and even the pwconv linears
+      // (ne0=384, Q4_0 fallback) drop S_infer to ~14 dB vs f16 at q4_k_m —
+      // the codec output drives the entire length regulator + CFM. It is
+      // only ~101 MB; keeping it f16 costs ~57 MB vs q4.
+      "indextts2\\.enhanced_codec\\..*",
       // ---- X-ASR (Zipformer2 transducer) ----
       // encoder_embed Conv2dSubsampling + ConvNeXt: tiny 2D/4D conv kernels
       // reshaped inside ggml_conv graphs; can't tile to K-quant blocks and the
@@ -258,14 +277,27 @@ static bool rs_model_quantize(const std::string &fname_inp,
     }
   }
 
+  if (architecture == "audio_jev") {
+    // The convolution stem is reshaped before matmul and the recurrent
+    // convolution is an F32 SSM_CONV input. Keep the audio bridge, decision
+    // heads, and small recurrent gate projections at source precision.
+    to_skip.insert(to_skip.end(), {
+        R"(audio_encoder\.conv[12]\..*)",
+        R"(audio_adaptor\..*)",
+        R"(jev_decision_head\..*)",
+        R"(language_model\.layers\.[0-9]+\.linear_attn\.(conv1d|in_proj_a|in_proj_b)\.weight)",
+    });
+  }
+
   // For non-mixed strategies (bare Q*_K / IQ*): default policy is to keep
   // embed/lm_head/ctc at source precision (F32/F16) because the GPU F16
   // matmul kernel loses precision on the large-vocab projection.  --pure
   // overrides this so the user can explore minimum size — embed/lm_head/ctc
   // then get quantized by the chosen ftype, and any GPU precision concern
-  // is delegated to the per-op ggml_mul_mat_set_prec(GGML_PREC_F32) calls
+  // is delegated to the per-op ggml_prec_set_acc(GGML_PREC_F32) calls
   // in llm_graph.cpp / sensevoice_encoder.cpp / funasr-nano.cpp.
-  if (!is_k_m && !cli_opts.pure) {
+  // Jev has no language-model output head and uses GET_ROWS for the token table.
+  if (!is_k_m && !cli_opts.pure && architecture != "audio_jev") {
     to_skip.insert(to_skip.begin(), {".*embed_tokens\\.weight",
                                      ".*lm_head\\.weight",
                                      ".*ctc\\.ctc_lo\\.weight",
@@ -356,6 +388,19 @@ int main(int argc, char **argv) {
     } else if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc) {
       cli_opts.nthread = atoi(argv[++i]);
       if (cli_opts.nthread < 1) cli_opts.nthread = 1;
+    } else if (strcmp(argv[i], "--qtype-prefix") == 0 && i + 2 < argc) {
+      // --qtype-prefix <prefix> <type>: force all tensors whose name starts
+      // with <prefix> to <type> (e.g. "indextts2.w2v_bert." q8_0).
+      const char *prefix = argv[++i];
+      ggml_type t = parse_qtype_name(argv[++i]);
+      if (t == GGML_TYPE_COUNT) {
+        RS_QUANTIZE_LOG_ERROR("Unknown --qtype-prefix type: %s", argv[i]);
+        return 1;
+      }
+      cli_opts.prefix_qtypes.emplace_back(prefix, t);
+    } else if (strcmp(argv[i], "--drop") == 0 && i + 1 < argc) {
+      // --drop <regex>: omit matching tensors from the output GGUF.
+      cli_opts.to_drop.emplace_back(argv[++i]);
     } else {
       RS_QUANTIZE_LOG_ERROR("Unknown option: %s", argv[i]);
       rs_print_usage(argv[0]);

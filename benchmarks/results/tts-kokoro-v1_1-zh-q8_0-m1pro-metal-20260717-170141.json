@@ -1,0 +1,89 @@
+{
+  "benchmark": "tts-offline",
+  "env": {
+    "timestamp": "2026-07-17T17:01:41+08:00",
+    "os": "macOS-15.1-arm64-arm-64bit",
+    "machine": "arm64",
+    "python": "3.9.13",
+    "cpu": "Apple M1 Pro",
+    "mem_bytes": 17179869184,
+    "rapidspeech": "0.1.0"
+  },
+  "config": {
+    "model": "kokoro-v1_1-zh-q8_0.gguf",
+    "model_bytes": 106742912,
+    "text_file": "zh-sentences.txt",
+    "sentences": 4,
+    "runs_per_sentence": 5,
+    "threads": 4,
+    "backend": "MTL0",
+    "sample_rate": 24000,
+    "lang": "zh"
+  },
+  "metrics": {
+    "cold_start_s": 0.244,
+    "rtf_overall": {
+      "n": 4,
+      "median": 0.3622935352618656,
+      "p95": 0.36274499497006,
+      "min": 0.34708553795275593,
+      "max": 0.36274499497006
+    },
+    "peak_rss_bytes": 707510272
+  },
+  "per_sentence": [
+    {
+      "text_chars": 12,
+      "audio_seconds": 3.175,
+      "synth_s": {
+        "n": 5,
+        "median": 1.101996583,
+        "p95": 1.867065333,
+        "min": 1.0972514579999997,
+        "max": 1.867065333
+      },
+      "rtf_median": 0.3471,
+      "deterministic": true
+    },
+    {
+      "text_chars": 71,
+      "audio_seconds": 14.1,
+      "synth_s": {
+        "n": 5,
+        "median": 5.1129767909999995,
+        "p95": 5.499696707999999,
+        "min": 5.059329292000001,
+        "max": 5.499696707999999
+      },
+      "rtf_median": 0.3626,
+      "deterministic": true
+    },
+    {
+      "text_chars": 31,
+      "audio_seconds": 6.825,
+      "synth_s": {
+        "n": 5,
+        "median": 2.470408415999998,
+        "p95": 2.486504457999999,
+        "min": 2.4357172500000033,
+        "max": 2.486504457999999
+      },
+      "rtf_median": 0.362,
+      "deterministic": true
+    },
+    {
+      "text_chars": 42,
+      "audio_seconds": 8.35,
+      "synth_s": {
+        "n": 5,
+        "median": 3.028920708000001,
+        "p95": 3.1691914170000004,
+        "min": 3.0010330409999995,
+        "max": 3.1691914170000004
+      },
+      "rtf_median": 0.3627,
+      "deterministic": true
+    }
+  ],
+  "failures": []
+}

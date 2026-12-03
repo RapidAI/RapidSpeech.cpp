@@ -37,12 +37,15 @@ cd "$BUILD_DIR"
 
 : "${RS_WASM_WEBGPU:=ON}"
 : "${RS_WASM_PTHREADS:=ON}"
+# Text-to-music (YuE2) is off by default: f16 is ~7 GB, past wasm32's 4 GB heap.
+: "${RS_WASM_T2M:=OFF}"
 
 cmake .. \
     -DCMAKE_TOOLCHAIN_FILE="$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake" \
     -DCMAKE_BUILD_TYPE=Release \
     -DRS_WASM_WEBGPU=${RS_WASM_WEBGPU} \
     -DRS_WASM_PTHREADS=${RS_WASM_PTHREADS} \
+    -DRS_WASM_T2M=${RS_WASM_T2M} \
     -G "Unix Makefiles"
 
 make -j$(nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 4)

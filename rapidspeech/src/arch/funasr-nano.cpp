@@ -477,7 +477,7 @@ decoder_forward(const FunASRNanoHParams &hparams, struct ggml_context *ctx,
     struct ggml_tensor *scores = ggml_mul_mat(ctx, k_vec, q);
     // F32 accumulator on CUDA: F16 default overflows for reduction-heavy
     // attention scores, collapsing softmax into degenerate output.
-    ggml_mul_mat_set_prec(scores, GGML_PREC_F32);
+    ggml_prec_set_acc(scores, GGML_PREC_F32);
     scores = ggml_scale_inplace(ctx, scores, scale);
 
     // Softmax

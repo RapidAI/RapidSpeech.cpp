@@ -50,7 +50,7 @@ else()
 endif()
 
 # --- Dependencies Configuration ---
-set(GGML_PATH "${CMAKE_CURRENT_SOURCE_DIR}/ggml")
+set(GGML_PATH "${CMAKE_CURRENT_SOURCE_DIR}/ggml" CACHE PATH "Path to the ggml source tree")
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 
@@ -198,6 +198,7 @@ set(RS_SOURCES
         rapidspeech/src/arch/llm_kv_cache.cpp
         rapidspeech/src/arch/qwen3.h
         rapidspeech/src/arch/qwen3.cpp
+        rapidspeech/src/arch/audio_jev.cpp
         rapidspeech/src/arch/qwen2.h
         rapidspeech/src/arch/qwen2.cpp
         rapidspeech/src/arch/cosyvoice3.h
@@ -231,12 +232,19 @@ set(RS_SOURCES
         rapidspeech/src/arch/indextts2.cpp
         rapidspeech/src/arch/indextts2_gpt.cpp
         rapidspeech/src/arch/indextts2_s2mel.cpp
+        rapidspeech/src/arch/yue2.h
+        rapidspeech/src/arch/yue2.cpp
+        rapidspeech/src/arch/yue2_ar.cpp
+        rapidspeech/src/arch/yue2_nar.cpp
+        rapidspeech/src/arch/yue2_tokenizer.cpp
+        rapidspeech/src/arch/yue2_vae.cpp
         rapidspeech/src/arch/indextts2_bigvgan.cpp
         rapidspeech/src/arch/indextts2_tokenizer.cpp
         rapidspeech/src/arch/m5tts.h
         rapidspeech/src/arch/m5tts.cpp
         rapidspeech/src/arch/m5tts_lm.cpp
         rapidspeech/src/arch/m5tts_codec.cpp
+        rapidspeech/src/arch/indextts2_codec.cpp
         rapidspeech/src/arch/indextts2_qwen_emo.cpp
         rapidspeech/src/arch/campplus.cpp
         rapidspeech/src/arch/w2v_bert.h
@@ -246,12 +254,18 @@ set(RS_SOURCES
         rapidspeech/src/arch/bert.cpp
         rapidspeech/src/arch/bert.h
         rapidspeech/src/frontend/text_frontend.cpp
+        rapidspeech/src/frontend/rs_nfc.h
+        rapidspeech/src/frontend/rs_nfc.cpp
+        rapidspeech/src/frontend/tiktoken_bpe.h
+        rapidspeech/src/frontend/tiktoken_bpe.cpp
         rapidspeech/src/frontend/whisper_mel.h
         rapidspeech/src/frontend/whisper_mel.cpp
         rapidspeech/src/frontend/seamless_mel.h
         rapidspeech/src/frontend/seamless_mel.cpp
         rapidspeech/src/arch/qwen3_asr.h
         rapidspeech/src/arch/qwen3_asr.cpp
+        rapidspeech/src/arch/r2t2.h
+        rapidspeech/src/arch/r2t2.cpp
         rapidspeech/src/arch/moss_transcribe.h
         rapidspeech/src/arch/moss_transcribe.cpp
         rapidspeech/src/utils/rs_wav.cpp
@@ -273,6 +287,7 @@ endif()
 add_library(rapidspeech-core ${RS_CORE_LIB_TYPE}
         ${RS_SOURCES}
         rapidspeech/src/c_api/rapidspeech_c.cpp
+        rapidspeech/src/c_api/rs_jev.cpp
         rapidspeech/src/c_api/rs_vad.cpp
         rapidspeech/src/c_api/rs_speaker.cpp
 )
@@ -286,6 +301,7 @@ target_include_directories(rapidspeech-core PUBLIC
 )
 
 target_include_directories(rapidspeech-core PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/examples/server
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/cppjieba/include
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ten-vad
 )
@@ -561,6 +577,8 @@ if (NOT RS_ENABLE_PYTHON)
     )
 endif()
 
+install(FILES include/rapidspeech.h include/module.modulemap DESTINATION include)
+
 # --- Example Executables ---
 if (RS_BUILD_CLI)
     # Download miniaudio.h if not present (3rd-party single-header library)
@@ -596,6 +614,14 @@ if (RS_BUILD_CLI)
             examples/tts/rs-tts-offline.cpp
     )
 
+    add_executable(rs-yue2-test
+            examples/tts/rs-yue2-test.cpp
+    )
+
+    add_executable(rs-ttm-offline
+            examples/ttm/rs-ttm-offline.cpp
+    )
+
     add_executable(rs-tts-online
             examples/tts/rs-tts-online.cpp
     )
@@ -622,11 +648,24 @@ if (RS_BUILD_CLI)
     add_executable(rs-aoq-sim
             examples/aoq/rs-aoq-sim.cpp
     )
+    add_executable(audio-jev-offline examples/audio-jev/audio-jev.cpp)
+    add_executable(audio-jev-online examples/audio-jev/audio-jev.cpp)
+    target_compile_definitions(audio-jev-online PRIVATE RS_JEV_ONLINE)
+    foreach(_jev_target IN ITEMS audio-jev-offline audio-jev-online)
+        target_link_libraries(${_jev_target} PRIVATE rapidspeech-core ggml)
+        target_include_directories(${_jev_target} PRIVATE examples/server)
+    endforeach()
+    install(TARGETS audio-jev-offline audio-jev-online RUNTIME DESTINATION bin)
+
     set(RS_CLI_TARGETS
+            audio-jev-offline
+            audio-jev-online
             rs-asr-offline
             rs-asr-vad-online
             rs-asr-online
             rs-tts-offline
+            rs-yue2-test
+            rs-ttm-offline
             rs-tts-online
             rs-tts-split
             rs-quantize
@@ -657,6 +696,8 @@ if (RS_BUILD_CLI)
     target_link_libraries(rs-asr-vad-online  PRIVATE rapidspeech-core ggml Threads::Threads)
     target_link_libraries(rs-asr-online PRIVATE rapidspeech-core ggml Threads::Threads)
     target_link_libraries(rs-tts-offline PRIVATE rapidspeech-core ggml)
+    target_link_libraries(rs-yue2-test PRIVATE rapidspeech-core ggml)
+    target_link_libraries(rs-ttm-offline PRIVATE rapidspeech-core ggml)
     target_link_libraries(rs-tts-online  PRIVATE rapidspeech-core ggml Threads::Threads)
     target_link_libraries(rs-tts-split   PRIVATE rapidspeech-core ggml)
     target_link_libraries(rs-quantize PRIVATE ggml)
@@ -664,6 +705,19 @@ if (RS_BUILD_CLI)
     target_link_libraries(rs-speaker-id  PRIVATE rapidspeech-core ggml)
     target_link_libraries(rs-kws PRIVATE rapidspeech-core ggml Threads::Threads)
     target_link_libraries(rs-aoq-sim PRIVATE Threads::Threads)
+
+    set(RS_JEV_WEB_FILES index.html style.css app.js client.mjs microphone.js)
+    if (RS_ENABLE_PYTHON)
+        set(RS_JEV_WEB_INSTALL_DIR server/jev)
+    else()
+        set(RS_JEV_WEB_INSTALL_DIR share/rapidspeech/jev)
+    endif()
+    foreach(_file IN LISTS RS_JEV_WEB_FILES)
+        configure_file(examples/server/jev/${_file} jev-web/${_file} COPYONLY)
+        install(FILES examples/server/jev/${_file} DESTINATION "${RS_JEV_WEB_INSTALL_DIR}")
+    endforeach()
+    configure_file(benchmarks/datasets/zh-news-15s.wav jev-web/sample.wav COPYONLY)
+    install(FILES benchmarks/datasets/zh-news-15s.wav DESTINATION "${RS_JEV_WEB_INSTALL_DIR}" RENAME sample.wav)
 
     # rs-server: cpp-httplib needs threads; Windows needs Winsock.
     target_link_libraries(rs-server PRIVATE rapidspeech-core ggml Threads::Threads)
@@ -721,6 +775,13 @@ if (RS_BUILD_CLI)
         ${GGML_PATH}/src
     )
     target_include_directories(rs-tts-offline PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/rapidspeech/src/utils
+        ${CMAKE_CURRENT_SOURCE_DIR}/rapidspeech/src
+        ${GGML_PATH}/include
+        ${GGML_PATH}/src
+    )
+    target_include_directories(rs-ttm-offline PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}/rapidspeech/src/utils
         ${CMAKE_CURRENT_SOURCE_DIR}/rapidspeech/src

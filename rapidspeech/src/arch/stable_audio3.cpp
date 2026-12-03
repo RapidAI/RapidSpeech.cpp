@@ -20,6 +20,7 @@
 #include "ggml-backend.h"
 #include "utils/rs_log.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -242,11 +243,12 @@ bool StableAudio3Model::AllocTables(ggml_backend_t backend)
 {
     const int half = hparams_.timestep_feat / 2;     // 128
     std::vector<float> freqs(half);
+    constexpr float pi = 3.14159265358979323846f;
     const float lo = std::log(0.5f), hi = std::log(10000.0f);
     for (int i = 0; i < half; ++i)
     {
         float ramp = (half > 1) ? (float)i / (half - 1) : 0.f;
-        freqs[i] = std::exp(ramp * (hi - lo) + lo) * 2.0f * (float)M_PI;
+        freqs[i] = std::exp(ramp * (hi - lo) + lo) * 2.0f * pi;
     }
     ggml_init_params ip = { 2 * ggml_tensor_overhead() + 512, nullptr, true };
     tables_ctx_ = ggml_init(ip);
@@ -496,6 +498,9 @@ bool StableAudio3Model::Load(const std::unique_ptr<rs_context_t> &ctx,
     if (!ctx || !ctx->ctx_gguf) { RS_LOG_ERR("[SA3] missing GGUF\n"); return false; }
     if (!LoadHParams(ctx->ctx_gguf)) return false;
     meta_.audio_sample_rate = hparams_.audio_sample_rate;
+    // The decoder emits interleaved stereo (hparams_.audio_channels == 2), so
+    // downstream WAV writers need the channel count from the metadata.
+    meta_.audio_channels = hparams_.audio_channels;
 
     std::map<std::string, ggml_tensor *> t;
     if (gguf_data_)

@@ -120,7 +120,7 @@ def resample_linear(pcm, src_sr, dst_sr):
     return np.interp(x_dst, x_src, pcm).astype(np.float32)
 
 
-def write_wav_pcm16(path, pcm, sample_rate):
+def write_wav_pcm16(path, pcm, sample_rate, channels=1):
     import numpy as np
     pcm = np.asarray(pcm, dtype=np.float32)
     # Some vocoders (kokoro DAC head in particular) emit PCM way outside
@@ -131,7 +131,7 @@ def write_wav_pcm16(path, pcm, sample_rate):
         pcm = pcm * (0.95 / peak)
     i16 = (np.clip(pcm, -1.0, 1.0) * 32767.0).astype("<i2")
     with wave.open(path, "wb") as wf:
-        wf.setnchannels(1)
+        wf.setnchannels(channels)
         wf.setsampwidth(2)
         wf.setframerate(sample_rate)
         wf.writeframes(i16.tobytes())
@@ -524,6 +524,66 @@ def cmd_speak(args):
 
 
 # ──────────────────────────────────────────────────────────────────────
+# music
+# ──────────────────────────────────────────────────────────────────────
+def cmd_music(args):
+    out_parent = Path(args.output).expanduser().resolve().parent
+    if not out_parent.is_dir():
+        fail("output directory does not exist: %s" % out_parent,
+             next_step="mkdir -p '%s'  (or pass a different -o path)" % out_parent)
+
+    lyrics = args.lyrics
+    if args.lyrics_file:
+        try:
+            lyrics = Path(args.lyrics_file).expanduser().read_text(encoding="utf-8")
+        except OSError as e:
+            fail("could not read lyrics file: %s (%s)" % (args.lyrics_file, e))
+    if not lyrics and not args.style:
+        fail("nothing to generate",
+             next_step="pass lyrics (positional or --lyrics-file) or --style")
+
+    registry = _load_registry()
+    # No music model is registered yet, so --model is normally a direct
+    # .gguf path to a YuE2 checkpoint.
+    model_path, _ = _model_path(registry, args.model, "music")
+
+    native = _import_native()
+    print("loading %s ..." % model_path.name, file=sys.stderr)
+    try:
+        gen = native.music_generator(model_path=str(model_path),
+                                     n_threads=args.threads,
+                                     use_gpu=not args.cpu)
+    except Exception as e:
+        fail("failed to load music model %s (%s)" % (model_path, e),
+             cause="not a YuE2 checkpoint, corrupt download, or out of memory",
+             next_step="pass a YuE2 GGUF: rapidspeech music -m yue2-3b.gguf -l ...")
+
+    meta = gen.get_model_meta()
+    channels = gen.get_channels()
+    print("model: %s  backend: %s  %d Hz / %d ch" % (
+        meta["arch_name"], gen.get_backend_name(), gen.get_sample_rate(), channels),
+        file=sys.stderr)
+
+    gen.set_params(seed=args.seed, ode_steps=args.ode_steps,
+                   max_tokens=args.max_tokens)
+
+    t0 = time.perf_counter()
+    pcm = gen.generate(args.style or "", lyrics, peak_norm=args.peak_norm)
+    elapsed = time.perf_counter() - t0
+
+    write_wav_pcm16(args.output, pcm, gen.get_sample_rate(), channels=channels)
+    # generate() returns [frames, channels] for multichannel models and a flat
+    # interleaved 1-D array for mono ones.
+    frames = pcm.shape[0] if pcm.ndim == 2 else len(pcm) // max(channels, 1)
+    duration = frames / gen.get_sample_rate()
+    print("%.2fs audio in %.2fs (RTF %.3f)" % (duration, elapsed,
+                                               elapsed / max(duration, 1e-9)),
+          file=sys.stderr)
+    print(args.output)
+    return 0
+
+
+# ──────────────────────────────────────────────────────────────────────
 # serve
 # ──────────────────────────────────────────────────────────────────────
 def _server_candidates():
@@ -761,6 +821,30 @@ def build_parser():
     sp.add_argument("--threads", type=int, default=4)
     sp.add_argument("--cpu", action="store_true", help="disable GPU")
     sp.set_defaults(func=cmd_speak)
+
+    sp = sub.add_parser("music", help="generate music from lyrics (YuE2)")
+    sp.add_argument("lyrics", nargs="?", default="",
+                    help="song lyrics (or use --lyrics-file)")
+    sp.add_argument("-s", "--style", default="melodic instrumental",
+                    help="music style description (default: melodic instrumental)")
+    sp.add_argument("--lyrics-file", default=None,
+                    help="read lyrics from a UTF-8 text file")
+    sp.add_argument("-o", "--output", default="output.wav",
+                    help="output WAV path (default: output.wav)")
+    sp.add_argument("--model", default=None,
+                    help="path to a YuE2 .gguf checkpoint (required; no music "
+                         "model is in the registry yet)")
+    sp.add_argument("--seed", type=int, default=-1,
+                    help="random seed (-1 = nondeterministic)")
+    sp.add_argument("--ode-steps", type=int, default=32,
+                    help="NAR flow-matching steps (default: 32)")
+    sp.add_argument("--max-tokens", type=int, default=9000,
+                    help="max AR tokens for the ABC score (default: 9000)")
+    sp.add_argument("--peak-norm", type=float, default=0.0,
+                    help="peak-normalize the output to this level (0 = off)")
+    sp.add_argument("--threads", type=int, default=4)
+    sp.add_argument("--cpu", action="store_true", help="disable GPU")
+    sp.set_defaults(func=cmd_music)
 
     sp = sub.add_parser(
         "serve",

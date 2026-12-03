@@ -2,7 +2,10 @@
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -96,13 +99,23 @@ public:
         check_rs(rs_set_ctc_precheck(ctx_, enable), "rs_set_ctc_precheck failed");
     }
 
-    // --- true streaming ASR (X-ASR) ---
+    // --- true streaming ASR (X-ASR, R2T2) ---
 
     bool stream_supported() const { return rs_asr_stream_supported(ctx_); }
 
     void set_chunk_len(int n_fbank_frames) {
         check_rs(rs_asr_stream_set_chunk_len(ctx_, n_fbank_frames),
                  "rs_asr_stream_set_chunk_len failed");
+    }
+
+    void set_stream_language(const std::string &lang) {
+        check_rs(rs_asr_stream_set_language(ctx_, lang.c_str()),
+                 "rs_asr_stream_set_language failed");
+    }
+
+    void set_stream_context(const std::string &context) {
+        check_rs(rs_asr_stream_set_context(ctx_, context.c_str()),
+                 "rs_asr_stream_set_context failed");
     }
 
     // Push PCM; returns True if new tokens were emitted (partial updated).
@@ -141,6 +154,7 @@ public:
         py::dict d;
         d["arch_name"]         = std::string(m.arch_name);
         d["audio_sample_rate"] = m.audio_sample_rate;
+        d["audio_channels"]    = m.audio_channels;
         d["n_mels"]            = m.n_mels;
         d["vocab_size"]        = m.vocab_size;
         return d;
@@ -291,6 +305,7 @@ public:
         py::dict d;
         d["arch_name"]         = std::string(m.arch_name);
         d["audio_sample_rate"] = m.audio_sample_rate;
+        d["audio_channels"]    = m.audio_channels;
         d["n_mels"]            = m.n_mels;
         d["vocab_size"]        = m.vocab_size;
         return d;
@@ -308,6 +323,146 @@ public:
 
 private:
     rs_context_t *ctx_ = nullptr;
+};
+
+// -----------------------------------------------------------------------------
+// Text-to-music (YuE2-3B)
+// -----------------------------------------------------------------------------
+
+class RSMusicGenerator {
+public:
+    RSMusicGenerator(const std::string &model_path,
+                     int n_threads = 4,
+                     bool use_gpu = true) {
+        rs_init_params_t p = rs_default_params();
+        p.model_path = model_path.c_str();
+        p.n_threads  = n_threads;
+        p.use_gpu    = use_gpu;
+        p.task_type  = RS_TASK_T2M;
+
+        ctx_ = rs_init_from_file(p);
+        if (!ctx_) {
+            throw std::runtime_error(rs_format_error("Failed to initialize music context"));
+        }
+
+        rs_model_meta_t m = rs_get_model_meta(ctx_);
+        if (std::string(m.arch_name) != "yue2") {
+            rs_free(ctx_);
+            ctx_ = nullptr;
+            throw std::runtime_error(
+                std::string("Not a YuE2 music model (arch='") + m.arch_name + "')");
+        }
+        channels_ = m.audio_channels > 0 ? m.audio_channels : 2;
+        sample_rate_ = m.audio_sample_rate;
+    }
+
+    ~RSMusicGenerator() {
+        if (ctx_) {
+            rs_free(ctx_);
+            ctx_ = nullptr;
+        }
+    }
+
+    // ---- Configuration ----
+
+    void set_params(int seed = -1,
+                    double temperature = 1.0,
+                    double top_p = 0.95,
+                    int top_k = 100,
+                    double repetition_penalty = 1.2,
+                    int max_tokens = 9000,
+                    int ode_steps = 32) {
+        rs_music_params_t p = rs_default_music_params();
+        p.seed               = seed;  // < 0 = nondeterministic
+        p.temperature        = static_cast<float>(temperature);
+        p.top_p              = static_cast<float>(top_p);
+        p.top_k              = top_k;
+        p.repetition_penalty = static_cast<float>(repetition_penalty);
+        p.max_tokens         = max_tokens;
+        p.ode_steps          = ode_steps;
+        check_rs(rs_set_music_params(ctx_, &p), "rs_set_music_params failed");
+    }
+
+    // ---- Generation ----
+
+    // Returns the generated music as a float32 array. Stereo is returned as
+    // [frames, channels] so it can be handed straight to soundfile.write() /
+    // torchaudio; pass interleaved=True for the raw 1-D buffer.
+    py::array_t<float> generate(const std::string &style,
+                                const std::string &lyrics,
+                                double peak_norm = 0.0,
+                                bool interleaved = false) {
+        std::vector<float> pcm;
+        bool errored = false;
+        {
+            // No Python objects may be created while the GIL is released.
+            py::gil_scoped_release nogil;
+            if (rs_push_music_input(ctx_, style.c_str(), lyrics.c_str()) != RS_OK) {
+                errored = true;
+            } else if (rs_generate_music(ctx_) != RS_OK) {
+                errored = true;
+            } else {
+                float *out = nullptr;
+                int n = rs_get_audio_output(ctx_, &out);
+                if (n > 0 && out) {
+                    pcm.assign(out, out + n);
+                }
+            }
+        }
+        if (errored) {
+            throw std::runtime_error(rs_format_error("Music generation failed"));
+        }
+        if (pcm.empty()) {
+            throw std::runtime_error("Music generation produced no audio");
+        }
+
+        if (peak_norm > 0.0) {
+            float peak = 0.0f;
+            for (float v : pcm) peak = std::max(peak, std::fabs(v));
+            if (peak > 1e-6f) {
+                const float scale = static_cast<float>(peak_norm) / peak;
+                for (float &v : pcm) v *= scale;
+            }
+        }
+
+        const py::ssize_t n = static_cast<py::ssize_t>(pcm.size());
+        if (interleaved || channels_ <= 1) {
+            auto result = py::array_t<float>(n);
+            std::memcpy(result.mutable_data(), pcm.data(), pcm.size() * sizeof(float));
+            return result;
+        }
+
+        auto result = py::array_t<float>(
+            {n / channels_, static_cast<py::ssize_t>(channels_)});
+        std::memcpy(result.mutable_data(), pcm.data(), pcm.size() * sizeof(float));
+        return result;
+    }
+
+    // ---- Metadata ----
+
+    int get_sample_rate() const { return sample_rate_; }
+    int get_channels() const { return channels_; }
+
+    py::dict get_model_meta() const {
+        rs_model_meta_t m = rs_get_model_meta(ctx_);
+        py::dict d;
+        d["arch_name"]         = std::string(m.arch_name);
+        d["audio_sample_rate"] = m.audio_sample_rate;
+        d["audio_channels"]    = m.audio_channels;
+        d["n_mels"]            = m.n_mels;
+        d["vocab_size"]        = m.vocab_size;
+        return d;
+    }
+
+    std::string get_backend_name() const {
+        const char *n = rs_get_backend_name(ctx_);
+        return n ? std::string(n) : std::string();
+    }
+
+private:
+    rs_context_t *ctx_ = nullptr;
+    int channels_ = 2;
+    int sample_rate_ = 48000;
 };
 
 // -----------------------------------------------------------------------------
@@ -418,10 +573,136 @@ private:
 // Module
 // -----------------------------------------------------------------------------
 
+namespace {
+
+using JevPcm = py::array_t<float, py::array::c_style | py::array::forcecast>;
+
+rs_jev_audio_t jev_audio(const JevPcm &pcm)
+{
+    if (pcm.ndim() != 1) throw py::value_error("Expected 1-D mono 16 kHz PCM");
+    return {pcm.data(), static_cast<size_t>(pcm.size())};
+}
+
+std::string jev_request(const py::dict &request)
+{
+    return py::module_::import("json").attr("dumps")(
+        request, py::arg("ensure_ascii") = false, py::arg("allow_nan") = false).cast<std::string>();
+}
+
+py::object jev_result(char *json, const rs_error_info_t &error)
+{
+    const std::unique_ptr<char, decltype(&rs_jev_json_free)> result(json, rs_jev_json_free);
+    if (!result) {
+        if (error.code == RS_ERR_INVALID_ARGS) throw py::value_error(error.message);
+        throw std::runtime_error(error.message);
+    }
+    return py::module_::import("json").attr("loads")(py::str(result.get()));
+}
+
+class RSJevStream
+{
+public:
+    explicit RSJevStream(rs_jev_stream_t *handle) : stream_(handle, rs_jev_stream_free) {}
+
+    py::object push_audio(const JevPcm &pcm)
+    {
+        const auto audio = jev_audio(pcm);
+        rs_error_info_t error{};
+        char *result;
+        {
+            py::gil_scoped_release release;
+            result = rs_jev_stream_push(stream_.get(), audio.samples, audio.count, &error);
+        }
+        return jev_result(result, error);
+    }
+
+    py::object finish()
+    {
+        rs_error_info_t error{};
+        char *result;
+        {
+            py::gil_scoped_release release;
+            result = rs_jev_stream_finish(stream_.get(), &error);
+        }
+        return jev_result(result, error);
+    }
+
+private:
+    std::unique_ptr<rs_jev_stream_t, decltype(&rs_jev_stream_free)> stream_;
+};
+
+class RSJevModel
+{
+public:
+    RSJevModel(const std::string &path, int threads, bool gpu) : model_(nullptr, rs_jev_model_free)
+    {
+        rs_error_info_t error{};
+        {
+            py::gil_scoped_release release;
+            model_.reset(rs_jev_model_load(path.c_str(), threads, gpu, &error));
+        }
+        if (!model_) throw std::runtime_error(error.message);
+    }
+
+    py::object classify(const py::dict &request, const JevPcm &audio, const py::object &second)
+    {
+        const auto json = jev_request(request);
+        rs_jev_audio_t clips[2] = {jev_audio(audio), {}};
+        JevPcm other;
+        const bool has_second = !second.is_none();
+        if (has_second) {
+            other = second.cast<JevPcm>();
+            clips[1] = jev_audio(other);
+        }
+        rs_error_info_t error{};
+        char *result;
+        {
+            py::gil_scoped_release release;
+            result = rs_jev_classify(model_.get(), json.c_str(), clips, has_second ? 2 : 1, &error);
+        }
+        return jev_result(result, error);
+    }
+
+    std::unique_ptr<RSJevStream> stream(const py::dict &request)
+    {
+        const auto json = jev_request(request);
+        rs_error_info_t error{};
+        rs_jev_stream_t *handle;
+        {
+            py::gil_scoped_release release;
+            handle = rs_jev_stream_start(model_.get(), json.c_str(), &error);
+        }
+        if (!handle) {
+            if (error.code == RS_ERR_INVALID_ARGS) throw py::value_error(error.message);
+            throw std::runtime_error(error.message);
+        }
+        // The C stream retains the native model.
+        std::unique_ptr<rs_jev_stream_t, decltype(&rs_jev_stream_free)> guard(handle, rs_jev_stream_free);
+        auto result = std::make_unique<RSJevStream>(handle);
+        guard.release();
+        return result;
+    }
+
+private:
+    std::unique_ptr<rs_jev_model_t, decltype(&rs_jev_model_free)> model_;
+};
+
+} // namespace
+
 PYBIND11_MODULE(rapidspeech, m) {
     m.doc() = "RapidSpeech Python bindings — offline/online ASR & TTS on ggml";
 
     m.def("version", &rs_get_version, "Get the rapidspeech library version string");
+
+    py::class_<RSJevStream>(m, "JevStream")
+        .def("push_audio", &RSJevStream::push_audio, py::arg("pcm"))
+        .def("finish", &RSJevStream::finish);
+    py::class_<RSJevModel>(m, "JevModel")
+        .def(py::init<const std::string &, int, bool>(), py::arg("model_path"),
+             py::arg("n_threads") = 4, py::arg("use_gpu") = true)
+        .def("classify", &RSJevModel::classify, py::arg("request"), py::arg("pcm"),
+             py::arg("second_pcm") = py::none())
+        .def("stream", &RSJevModel::stream, py::arg("request"));
 
     // ── ASR ────────────────────────────────────────────────────────
     py::class_<RSAsrOffline>(m, "asr_offline")
@@ -461,13 +742,21 @@ PYBIND11_MODULE(rapidspeech, m) {
              py::arg("enable"),
              "Skip LLM decode on silence by running a quick CTC precheck first.")
 
-        // ── true streaming ASR (X-ASR) ──
+        // ── true streaming ASR (X-ASR, R2T2) ──
         .def("stream_supported", &RSAsrOffline::stream_supported,
-             "True if the model supports chunked streaming (X-ASR).")
+             "True if the model supports chunked streaming (X-ASR, R2T2).")
         .def("set_chunk_len", &RSAsrOffline::set_chunk_len,
              py::arg("n_fbank_frames"),
-             "Streaming chunk length in fbank frames (16/32/48/96/192, "
-             "multiple of 16). Larger = higher latency, lower RTF.")
+             "Streaming chunk length in fbank frames (10 ms each). X-ASR: "
+             "16/32/48/96/192 (multiples of 16). R2T2: any positive value "
+             "(80..2000 ms). Larger = higher latency, lower RTF.")
+        .def("set_stream_language", &RSAsrOffline::set_stream_language,
+             py::arg("language"),
+             "Streaming language hint (R2T2 only; e.g. \"Chinese\"). "
+             "Forces text-only output.")
+        .def("set_stream_context", &RSAsrOffline::set_stream_context,
+             py::arg("context"),
+             "Streaming context / hotword hint (R2T2 only).")
         .def("stream_push", &RSAsrOffline::stream_push, py::arg("pcm"),
              "Push 16 kHz mono float32 PCM in [-1,1]; returns True if the "
              "partial was updated. Read it with stream_get_text().")
@@ -479,7 +768,7 @@ PYBIND11_MODULE(rapidspeech, m) {
              "Reset streaming state to start a fresh utterance.")
 
         .def("get_model_meta", &RSAsrOffline::get_model_meta,
-             "Return a dict with arch_name, audio_sample_rate, n_mels, vocab_size.")
+             "Return a dict with arch_name, audio_sample_rate, audio_channels, n_mels, vocab_size.")
 
         .def("get_backend_name", &RSAsrOffline::get_backend_name,
              "Return the ggml backend in use (e.g. \"CUDA0\", \"Metal\", \"CPU\").");
@@ -522,7 +811,7 @@ PYBIND11_MODULE(rapidspeech, m) {
              "Return the audio sample rate produced by the TTS model.")
 
         .def("get_model_meta", &RSTTSSynthesizer::get_model_meta,
-             "Return a dict with arch_name, audio_sample_rate, n_mels, vocab_size.")
+             "Return a dict with arch_name, audio_sample_rate, audio_channels, n_mels, vocab_size.")
 
         .def("get_backend_name", &RSTTSSynthesizer::get_backend_name,
              "Return the ggml backend in use (e.g. \"CUDA0\", \"Metal\", \"CPU\").");
@@ -530,6 +819,50 @@ PYBIND11_MODULE(rapidspeech, m) {
     // Backwards-compatible alias (old name from earlier examples)
     m.attr("AsrOffline")      = m.attr("asr_offline");
     m.attr("TtsSynthesizer")  = m.attr("tts_synthesizer");
+
+    // ── Text-to-music (YuE2) ───────────────────────────────────────
+    py::class_<RSMusicGenerator>(m, "music_generator")
+        .def(py::init<const std::string &, int, bool>(),
+             py::arg("model_path"),
+             py::arg("n_threads") = 4,
+             py::arg("use_gpu")   = true,
+             "Load a YuE2 text-to-music model (raises if the GGUF is not a "
+             "`yue2` architecture).")
+
+        .def("set_params", &RSMusicGenerator::set_params,
+             py::arg("seed")               = -1,
+             py::arg("temperature")        = 1.0,
+             py::arg("top_p")              = 0.95,
+             py::arg("top_k")              = 100,
+             py::arg("repetition_penalty") = 1.2,
+             py::arg("max_tokens")         = 9000,
+             py::arg("ode_steps")          = 32,
+             "Set music generation parameters. seed < 0 = nondeterministic.")
+
+        .def("generate", &RSMusicGenerator::generate,
+             py::arg("style"),
+             py::arg("lyrics") = "",
+             py::arg("peak_norm") = 0.0,
+             py::arg("interleaved") = false,
+             "Generate music from a style description + lyrics.\n\n"
+             "Returns a float32 array shaped [frames, channels] (stereo), ready "
+             "for soundfile/ torchaudio — pass interleaved=True for the raw 1-D "
+             "interleaved buffer. peak_norm > 0 rescales the peak to that level.")
+
+        .def("get_sample_rate", &RSMusicGenerator::get_sample_rate,
+             "Return the sample rate of the generated audio (48000 for YuE2).")
+
+        .def("get_channels", &RSMusicGenerator::get_channels,
+             "Return the channel count of the generated audio (2 for YuE2).")
+
+        .def("get_model_meta", &RSMusicGenerator::get_model_meta,
+             "Return a dict with arch_name, audio_sample_rate, audio_channels, "
+             "n_mels, vocab_size.")
+
+        .def("get_backend_name", &RSMusicGenerator::get_backend_name,
+             "Return the ggml backend in use (e.g. \"CUDA0\", \"Metal\", \"CPU\").");
+
+    m.attr("MusicGenerator") = m.attr("music_generator");
 
     // ── VAD ────────────────────────────────────────────────────────
     py::class_<RSVad>(m, "vad")

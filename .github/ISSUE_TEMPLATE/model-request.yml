@@ -1,0 +1,68 @@
+name: Model request
+description: Request support for a new speech model
+title: "[model] "
+labels: ["model-request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing: check `docs/model-porting.md` for the admission
+        criteria. Requests with a concrete use case are prioritized;
+        "it was just released" alone usually is not enough.
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: Name + upstream repo/checkpoint link
+      placeholder: e.g. FooTTS — https://github.com/foo/footts
+    validations:
+      required: true
+  - type: dropdown
+    id: task
+    attributes:
+      label: Task
+      options:
+        - ASR (offline)
+        - ASR (streaming)
+        - TTS
+        - VAD
+        - Speaker / diarization
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: usecase
+    attributes:
+      label: What will you build with it?
+      description: >
+        The concrete task you want to accomplish. What are you using today
+        instead, and why is it not enough?
+    validations:
+      required: true
+  - type: textarea
+    id: gap
+    attributes:
+      label: What gap does it fill?
+      description: >
+        Latency / memory / quality / language coverage that no currently
+        supported model provides. Compare against the closest existing model.
+    validations:
+      required: true
+  - type: input
+    id: license
+    attributes:
+      label: License of code and weights
+      placeholder: e.g. Apache-2.0 code, CC-BY-NC weights
+    validations:
+      required: true
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Can you contribute the port yourself?
+      description: docs/model-porting.md walks you through it
+      options:
+        - Yes, with guidance
+        - "Yes, I already started"
+        - No, requesting only
+    validations:
+      required: true

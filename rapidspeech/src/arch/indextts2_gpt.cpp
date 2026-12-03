@@ -205,7 +205,7 @@ static ggml_cgraph *build_gpt_step_graph(const Model &model_dummy_unused,
         ggml_tensor *attn = ggml_flash_attn_ext(
             ctx0, Q, Kfull, Vfull, (T == 1) ? nullptr : causal_mask,
             attn_scale, 0.0f, 0.0f);
-        ggml_flash_attn_ext_set_prec(attn, GGML_PREC_F32);
+        ggml_prec_set_acc(attn, GGML_PREC_F32);
         attn = ggml_reshape_2d(ctx0, attn, D, T);
 
         attn = ggml_mul_mat(ctx0, b.attn_proj_w, attn);
@@ -516,7 +516,7 @@ static ggml_tensor *conformer_block(ggml_context *ctx, ggml_tensor *x,
     R   = reshape_heads(R);     // [head_dim, T, n_heads]
 
     // BD = Q_v @ R^T — scaled position bias matrix fed to flash_attn_ext.
-    // Relative shift is omitted (comment from CrispASR: "useless in speech").
+    // Relative shift is omitted ("useless in speech").
     const float scale = 1.0f / std::sqrt((float)head_dim);
     ggml_tensor *BD = ggml_mul_mat(ctx, ggml_cont(ctx, R), Q_v); // [T, T, n_heads]
     BD = ggml_cast(ctx, ggml_scale(ctx, ggml_cont(ctx, BD), scale), GGML_TYPE_F16);
@@ -524,7 +524,7 @@ static ggml_tensor *conformer_block(ggml_context *ctx, ggml_tensor *x,
     ggml_tensor *attn = ggml_flash_attn_ext(
         ctx, ggml_cont(ctx, Q_u), ggml_cont(ctx, K), V,
         BD, scale, 0.0f, 0.0f);
-    ggml_flash_attn_ext_set_prec(attn, GGML_PREC_F32);
+    ggml_prec_set_acc(attn, GGML_PREC_F32);
     attn = ggml_reshape_2d(ctx, attn, D, T);
     attn = linear(ctx, attn,
         try_t(b.by_name, "self_attn.linear_out.weight"),
@@ -782,9 +782,9 @@ bool Model::RunConditioning(State &s, ggml_backend_sched_t sched,
             const int kv_len = N_lat + T_enc;
 
             ggml_tensor *q  = ggml_mul_mat(ctx, q_w, latents);
-            ggml_mul_mat_set_prec(q, GGML_PREC_F32);
+            ggml_prec_set_acc(q, GGML_PREC_F32);
             ggml_tensor *kv = ggml_mul_mat(ctx, kv_w, kv_in);
-            ggml_mul_mat_set_prec(kv, GGML_PREC_F32);
+            ggml_prec_set_acc(kv, GGML_PREC_F32);
             const int dim_inner = (int)q->ne[0];
             const size_t ts = ggml_type_size(kv->type);
             ggml_tensor *k = ggml_view_2d(ctx, kv, dim_inner, kv_len,
@@ -803,10 +803,10 @@ bool Model::RunConditioning(State &s, ggml_backend_sched_t sched,
             ggml_tensor *a = ggml_flash_attn_ext(
                 ctx, q, k, v, nullptr,
                 1.0f / std::sqrt((float)hd_inner), 0.0f, 0.0f);
-            ggml_flash_attn_ext_set_prec(a, GGML_PREC_F32);
+            ggml_prec_set_acc(a, GGML_PREC_F32);
             a = ggml_reshape_2d(ctx, a, dim_inner, N_lat);
             a = ggml_mul_mat(ctx, o_w, a);
-            ggml_mul_mat_set_prec(a, GGML_PREC_F32);
+            ggml_prec_set_acc(a, GGML_PREC_F32);
             if (perc_debug) {
                 char nm[64];
                 std::snprintf(nm, sizeof(nm), "perc_l%d_attn_raw", dbg_li);
@@ -827,7 +827,7 @@ bool Model::RunConditioning(State &s, ggml_backend_sched_t sched,
         ggml_tensor *ff_out_b = try_t(L.by_name, "1.2.bias");
         if (ff_in && ff_out) {
             ggml_tensor *h = ggml_mul_mat(ctx, ff_in, latents);
-            ggml_mul_mat_set_prec(h, GGML_PREC_F32);
+            ggml_prec_set_acc(h, GGML_PREC_F32);
             if (ff_in_b) h = ggml_add(ctx, h, ff_in_b);
             const int two_di = (int)h->ne[0];
             const int di = two_di / 2;
@@ -840,7 +840,7 @@ bool Model::RunConditioning(State &s, ggml_backend_sched_t sched,
                 ggml_view_2d(ctx, h, di, h->ne[1], h->nb[1], di * ts));
             h = ggml_mul(ctx, val, ggml_gelu_erf(ctx, gate));
             h = ggml_mul_mat(ctx, ff_out, h);
-            ggml_mul_mat_set_prec(h, GGML_PREC_F32);
+            ggml_prec_set_acc(h, GGML_PREC_F32);
             if (ff_out_b) h = ggml_add(ctx, h, ff_out_b);
             if (perc_debug) {
                 char nm[64];
@@ -1045,9 +1045,9 @@ bool Model::RunGetEmovec(State &s, ggml_backend_sched_t sched,
             ggml_tensor *kv_in = ggml_concat(ctx, lat_for_cat, kv_ctx, /*dim*/ 1);
             const int kv_len = N_lat + T_enc;
             ggml_tensor *q  = ggml_mul_mat(ctx, q_w, latents);
-            ggml_mul_mat_set_prec(q, GGML_PREC_F32);
+            ggml_prec_set_acc(q, GGML_PREC_F32);
             ggml_tensor *kv = ggml_mul_mat(ctx, kv_w, kv_in);
-            ggml_mul_mat_set_prec(kv, GGML_PREC_F32);
+            ggml_prec_set_acc(kv, GGML_PREC_F32);
             const int dim_inner = (int)q->ne[0];
             const size_t ts = ggml_type_size(kv->type);
             ggml_tensor *k = ggml_cont(ctx,
@@ -1064,7 +1064,7 @@ bool Model::RunGetEmovec(State &s, ggml_backend_sched_t sched,
             ggml_tensor *a = ggml_flash_attn_ext(
                 ctx, q, k, v, nullptr,
                 1.0f / std::sqrt((float)hd2), 0.0f, 0.0f);
-            ggml_flash_attn_ext_set_prec(a, GGML_PREC_F32);
+            ggml_prec_set_acc(a, GGML_PREC_F32);
             a = ggml_reshape_2d(ctx, a, dim_inner, N_lat);
             a = ggml_mul_mat(ctx, o_w, a);
             latents = ggml_add(ctx, latents, a);
@@ -1172,6 +1172,10 @@ bool Model::RunAR(State &s, ggml_backend_sched_t sched) {
         s.mel_codes.clear();
         s.lm_latent.clear();
         return true;
+    }
+
+    if (hp_.is_v2_5) {
+        return RunAR25(s, sched);
     }
 
     const int D = hp_.n_embd;
@@ -1457,9 +1461,267 @@ bool Model::RunAR(State &s, ggml_backend_sched_t sched) {
 }
 
 // -----------------------------------------------------------------------------
-// Smoke harness: load inputs_embeds.npy from RS_INDEXTTS2_GPT_TEST_DIR, run a
-// single prefill pass through build_gpt_step_graph, and dump the three named
-// intermediates for scripts/diff_gpt_prefill.py.
+// IndexTTS-2.5 AR path (mirrors model_v2_5.py:UnifiedVoice.inference_speech +
+// GPT2InferenceModel.generate):
+//
+//   emovec = get_emovec(spk_cond_emb) blended per emo mode/alpha
+//            (+ emovec_mat vector path)                          → ResolveEmotion
+//   spk_latent = spk_emb_proj(campplus_style)   [192 → 1280]
+//   conds = [spk_latent + emovec, 0, 0]          (3 × D)
+//   text = [start_text, tokens, stop_text] + text_pos(0..L+1) + lang_emb
+//   prefix = [conds, text, mel_emb(start_mel) + mel_pos(0)]
+//   GPT-2 prefill + top-k/p sampling loop (repetition_penalty=10).
+//
+// No lm_latent second pass — 2.5 feeds codec.decode(codes) into the S2Mel
+// length regulator instead.
+// -----------------------------------------------------------------------------
+bool Model::RunAR25(State &s, ggml_backend_sched_t sched) {
+    const int D = hp_.n_embd;
+
+    // KV cache (same sizing as the 2.0 path; cond prefix is only 3 rows).
+    GPTContext gc;
+    gc.kv_max_ctx = 4 + hp_.max_text_tok + hp_.max_mel_tok + 16;
+    gc.compute_meta.resize(ggml_tensor_overhead() * 16384 +
+                           ggml_graph_overhead_custom(16384, false));
+    ggml_init_params kvp = { ggml_tensor_overhead() * 8, nullptr, true };
+    gc.ctx_kv = ggml_init(kvp);
+    gc.kv_k = ggml_new_tensor_4d(gc.ctx_kv, GGML_TYPE_F16,
+                                 hp_.head_dim, gc.kv_max_ctx,
+                                 hp_.n_head, hp_.n_layer);
+    gc.kv_v = ggml_new_tensor_4d(gc.ctx_kv, GGML_TYPE_F16,
+                                 hp_.head_dim, gc.kv_max_ctx,
+                                 hp_.n_head, hp_.n_layer);
+    gc.buf_kv = ggml_backend_alloc_ctx_tensors(gc.ctx_kv, backend_);
+    if (!gc.buf_kv) {
+        RS_LOG_ERR("[indextts2] RunAR25: KV cache alloc failed");
+        ggml_free(gc.ctx_kv);
+        return false;
+    }
+
+    // Read embedding tables on the host.
+    std::vector<float> text_emb_table((size_t)hp_.text_vocab * D);
+    tensor_get_f32(text_emb_w_, text_emb_table.data(), text_emb_table.size());
+    std::vector<float> text_pos_table((size_t)(hp_.max_text_tok + 2) * D);
+    tensor_get_f32(text_pos_emb_w_, text_pos_table.data(),
+                   text_pos_table.size());
+    std::vector<float> mel_emb_table((size_t)hp_.mel_codes * D);
+    tensor_get_f32(mel_emb_w_, mel_emb_table.data(), mel_emb_table.size());
+    std::vector<float> mel_pos_table((size_t)(hp_.max_mel_tok + 3) * D);
+    tensor_get_f32(mel_pos_emb_w_, mel_pos_table.data(),
+                   mel_pos_table.size());
+    std::vector<float> lang_table;
+    if (lang_emb_w_) {
+        lang_table.assign((size_t)lang_emb_w_->ne[1] * D, 0.0f);
+        tensor_get_f32(lang_emb_w_, lang_table.data(), lang_table.size());
+    }
+
+    // Emotion: full 4-mode resolution (base/alpha blend + emo_matrix vector
+    // path + QwenEmotion). Mirrors infer_v2_5.py merge_emovec + emovec_mat.
+    std::vector<float> emovec((size_t)D, 0.0f);
+    if (!s.spk_cond_emb.empty() && s.T_sc > 0 &&
+        (int)s.spk_cond_emb.size() == s.T_sc * hp_.sc_hidden) {
+        if (!ResolveEmotion(s, sched, emovec)) {
+            RS_LOG_WARN("[indextts2] RunAR25: ResolveEmotion failed — zeros");
+            std::fill(emovec.begin(), emovec.end(), 0.0f);
+        }
+    }
+
+    // Speaker latent: spk_emb_proj(campplus_style) on host (192→1280).
+    std::vector<float> spk_latent((size_t)D, 0.0f);
+    if (spk_emb_proj_w_ && (int)s.spk_embedding.size() == (int)spk_emb_proj_w_->ne[0]) {
+        const int Sin = (int)spk_emb_proj_w_->ne[0]; // 192
+        std::vector<float> proj_w((size_t)D * Sin);
+        std::vector<float> proj_b((size_t)D, 0.0f);
+        tensor_get_f32(spk_emb_proj_w_, proj_w.data(), proj_w.size());
+        if (spk_emb_proj_b_)
+            tensor_get_f32(spk_emb_proj_b_, proj_b.data(), proj_b.size());
+        for (int j = 0; j < D; ++j) {
+            float acc = proj_b[j];
+            for (int i = 0; i < Sin; ++i)
+                acc += proj_w[(size_t)j * Sin + i] * s.spk_embedding[i];
+            spk_latent[j] = acc;
+        }
+    } else {
+        RS_LOG_WARN("[indextts2] RunAR25: spk_emb_proj / campplus style missing "
+                    "— zero speaker latent");
+    }
+
+    // Text tokens: filter start/stop (already appended by PushText), rebuild
+    // [start_text, tokens..., stop_text] like prepare_gpt_inputs.
+    std::vector<int32_t> text_toks;
+    text_toks.reserve(s.text_token_ids.size() + 2);
+    for (int32_t t : s.text_token_ids) {
+        if (t == 0 || t == 1) continue;
+        if (t < 0 || t >= hp_.text_vocab) t = 0;
+        text_toks.push_back(t);
+    }
+    const int L = (int)text_toks.size();
+
+    // Prefix = [conds(3), text(L+2), start_mel(1)].
+    const int prefix_len = 3 + L + 2 + 1;
+    std::vector<float> prefix((size_t)prefix_len * D, 0.0f);
+    int pos = 0;
+    for (int j = 0; j < D; ++j)
+        prefix[(size_t)pos * D + j] = spk_latent[j] + emovec[j];
+    ++pos; // conds[0]
+    pos += 2; // two zero rows
+
+    const int lang_row =
+        (!lang_table.empty() && s.lang_idx >= 0 &&
+         s.lang_idx < (int32_t)(lang_table.size() / D)) ? s.lang_idx : 0;
+    const float *lang_emb = lang_table.empty()
+                                ? nullptr
+                                : &lang_table[(size_t)lang_row * D];
+    const int max_tpi = (int)(text_pos_table.size() / D) - 1;
+    auto add_text = [&](int tok, int tpi) {
+        if (tok < 0 || tok >= hp_.text_vocab) tok = 0;
+        if (tpi < 0) tpi = 0;
+        if (tpi > max_tpi) tpi = max_tpi;
+        for (int j = 0; j < D; ++j) {
+            float v = text_emb_table[(size_t)tok * D + j] +
+                      text_pos_table[(size_t)tpi * D + j];
+            if (lang_emb) v += lang_emb[j];
+            prefix[(size_t)pos * D + j] = v;
+        }
+        pos++;
+    };
+    add_text(0, 0); // start_text_token
+    for (int i = 0; i < L; ++i) add_text(text_toks[i], i + 1);
+    add_text(1, L + 1); // stop_text_token
+
+    // start_mel + mel_pos(0)
+    int start_tok = hp_.start_mel;
+    if (start_tok >= hp_.mel_codes) start_tok = 0;
+    for (int j = 0; j < D; ++j)
+        prefix[(size_t)pos * D + j] =
+            mel_emb_table[(size_t)start_tok * D + j] + mel_pos_table[j];
+    // pos == prefix_len now.
+
+    if (prefix_len > gc.kv_max_ctx) {
+        RS_LOG_ERR("[indextts2] RunAR25: prefix (%d) exceeds KV (%d)",
+                   prefix_len, gc.kv_max_ctx);
+        ggml_backend_buffer_free(gc.buf_kv);
+        ggml_free(gc.ctx_kv);
+        return false;
+    }
+
+    s.mel_codes.clear();
+    s.mel_codes.push_back(start_tok);
+
+    // ------ Prefill -----------------------------------------------------
+    {
+        ggml_cgraph *gf = build_gpt_step_graph(
+            *this, hp_, blocks_, gpt_ln_f_w_, gpt_ln_f_b_,
+            final_norm_w_, final_norm_b_, mel_head_w_, mel_head_b_,
+            gpt_wpe_w_, gc, 0, prefix_len);
+        ggml_backend_sched_reset(sched);
+        if (!ggml_backend_sched_alloc_graph(sched, gf)) {
+            RS_LOG_ERR("[indextts2] RunAR25: prefill alloc failed");
+            ggml_backend_buffer_free(gc.buf_kv);
+            ggml_free(gc.ctx_kv);
+            return false;
+        }
+        std::vector<ggml_fp16_t> mask(
+            (size_t)prefix_len * prefix_len, ggml_fp32_to_fp16(0.0f));
+        const ggml_fp16_t neg_inf = ggml_fp32_to_fp16(-INFINITY);
+        for (int q = 0; q < prefix_len; ++q)
+            for (int k = q + 1; k < prefix_len; ++k)
+                mask[(size_t)q * prefix_len + k] = neg_inf;
+        ggml_backend_tensor_set(
+            ggml_graph_get_tensor(gf, "inputs_embeds"), prefix.data(), 0,
+            prefix.size() * sizeof(float));
+        set_position_ids(gf, 0, prefix_len);
+        ggml_backend_tensor_set(
+            ggml_graph_get_tensor(gf, "causal_mask"), mask.data(), 0,
+            mask.size() * sizeof(ggml_fp16_t));
+        if (ggml_backend_sched_graph_compute(sched, gf) != GGML_STATUS_SUCCESS) {
+            RS_LOG_ERR("[indextts2] RunAR25: prefill compute failed");
+            ggml_backend_buffer_free(gc.buf_kv);
+            ggml_free(gc.ctx_kv);
+            return false;
+        }
+        std::vector<float> logits(hp_.mel_codes);
+        ggml_backend_tensor_get(ggml_graph_get_tensor(gf, "logits"),
+                                logits.data(), 0,
+                                logits.size() * sizeof(float));
+        gc.n_past = prefix_len;
+        int t = sample_top_kp(s.rng, logits, s.temperature, s.top_k, s.top_p,
+                              /*rep=*/10.0f, s.mel_codes, hp_.stop_mel);
+        if (t != hp_.stop_mel) s.mel_codes.push_back(t);
+    }
+
+    // ------ Loop --------------------------------------------------------
+    while ((int)s.mel_codes.size() < hp_.max_mel_tok &&
+           (s.mel_codes.empty() || s.mel_codes.back() != hp_.stop_mel)) {
+        const int mel_pos_idx = (int)s.mel_codes.size(); // incl start
+        const int tok = s.mel_codes.back();
+        if (tok < 0 || tok >= hp_.mel_codes) break;
+        std::vector<float> embed(D);
+        const int pid = std::min(mel_pos_idx, hp_.max_mel_tok + 2);
+        for (int j = 0; j < D; ++j)
+            embed[j] = mel_emb_table[(size_t)tok * D + j] +
+                       mel_pos_table[(size_t)pid * D + j];
+
+        ggml_cgraph *gf = build_gpt_step_graph(
+            *this, hp_, blocks_, gpt_ln_f_w_, gpt_ln_f_b_,
+            final_norm_w_, final_norm_b_, mel_head_w_, mel_head_b_,
+            gpt_wpe_w_, gc, gc.n_past, 1);
+        ggml_backend_sched_reset(sched);
+        if (!ggml_backend_sched_alloc_graph(sched, gf)) {
+            RS_LOG_ERR("[indextts2] RunAR25: step alloc failed");
+            break;
+        }
+        ggml_backend_tensor_set(
+            ggml_graph_get_tensor(gf, "inputs_embeds"), embed.data(), 0,
+            embed.size() * sizeof(float));
+        set_position_ids(gf, gc.n_past, 1);
+        if (ggml_backend_sched_graph_compute(sched, gf) != GGML_STATUS_SUCCESS) {
+            RS_LOG_ERR("[indextts2] RunAR25: step compute failed at pos %d",
+                       mel_pos_idx);
+            break;
+        }
+        gc.n_past += 1;
+        std::vector<float> logits(hp_.mel_codes);
+        ggml_backend_tensor_get(ggml_graph_get_tensor(gf, "logits"),
+                                logits.data(), 0,
+                                logits.size() * sizeof(float));
+        int nt = sample_top_kp(s.rng, logits, s.temperature, s.top_k, s.top_p,
+                               10.0f, s.mel_codes, hp_.stop_mel);
+        s.mel_codes.push_back(nt);
+        if (nt == hp_.stop_mel) break;
+    }
+    if (!s.mel_codes.empty() && s.mel_codes.back() == hp_.stop_mel)
+        s.mel_codes.pop_back();
+    RS_LOG_INFO("[indextts2] RunAR25 produced %d mel codes",
+                (int)s.mel_codes.size());
+    // Parity dump: codes.i32 next to the other prod dumps.
+    if (const char *dir_c = std::getenv("RS_INDEXTTS2_DUMP_PROD_DIR")) {
+        std::string dir = dir_c;
+        if (!dir.empty() && dir.back() != '/') dir.push_back('/');
+        FILE *f = std::fopen((dir + "codes.i32").c_str(), "wb");
+        if (f) {
+            std::fwrite(s.mel_codes.data(), sizeof(int32_t),
+                        s.mel_codes.size(), f);
+            std::fclose(f);
+        }
+        // text tokens too (with the stop_text appended, as the PT dumper saves).
+        FILE *tf = std::fopen((dir + "text_tokens.i32").c_str(), "wb");
+        if (tf) {
+            std::fwrite(s.text_token_ids.data(), sizeof(int32_t),
+                        s.text_token_ids.size(), tf);
+            std::fclose(tf);
+        }
+        RS_LOG_INFO("[indextts2] parity dump: codes(%d) text_tokens(%d)",
+                    (int)s.mel_codes.size(), (int)s.text_token_ids.size());
+    }
+
+    // 2.5 has no lm_latent second pass — S_infer comes from codec.decode().
+    s.lm_latent.clear();
+
+    ggml_backend_buffer_free(gc.buf_kv);
+    ggml_free(gc.ctx_kv);
+    return true;
+}
 // -----------------------------------------------------------------------------
 
 // Local .npy reader mirroring the s2mel-smoke helper (kept here to avoid a

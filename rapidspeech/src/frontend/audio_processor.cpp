@@ -189,6 +189,23 @@ void AudioProcessor::ProcessFrame(int frame_idx,
   rdft(config_.n_fft, 1, window_buf.data(), const_cast<int *>(fft_ip_.data()),
        const_cast<double *>(fft_w_.data()));
 
+  // Debug dump: RS_AUDIO_DUMP_FRAME=<n> writes window_buf (pre-FFT) and the
+  // post-FFT power spectrum of frame n to /tmp for parity bisection.
+  if (const char *e = std::getenv("RS_AUDIO_DUMP_FRAME")) {
+    static int dumped = -1;
+    const int want = std::atoi(e);
+    if (dumped != want && frame_idx == want) {
+      dumped = want;
+      FILE *f = std::fopen("/tmp/cpp_frame_window.f64", "wb");
+      if (f) {
+        std::fwrite(window_buf.data(), sizeof(double),
+                    (size_t)config_.n_fft, f);
+        std::fclose(f);
+      }
+      // power spectrum filled after step 6 — dump there too.
+    }
+  }
+
   // 6. Power Spectrum (Corrected logic)
   // Ooura rdft layout:
   // a[0] = Re(0) (DC)
@@ -201,6 +218,20 @@ void AudioProcessor::ProcessFrame(int frame_idx,
   for (int j = 1; j < config_.n_fft / 2; j++) {
     power_spec_buf[j] = window_buf[2 * j] * window_buf[2 * j] +
                         window_buf[2 * j + 1] * window_buf[2 * j + 1];
+  }
+
+  if (const char *e = std::getenv("RS_AUDIO_DUMP_FRAME")) {
+    static int dumped = -1;
+    const int want = std::atoi(e);
+    if (dumped != want && frame_idx == want) {
+      dumped = want;
+      FILE *f = std::fopen("/tmp/cpp_frame_power.f64", "wb");
+      if (f) {
+        std::fwrite(power_spec_buf.data(), sizeof(double),
+                    (size_t)(config_.n_fft / 2 + 1), f);
+        std::fclose(f);
+      }
+    }
   }
 
   // 7. Mel Filtering
@@ -217,6 +248,25 @@ void AudioProcessor::ProcessFrame(int frame_idx,
 
     output_mel[out_idx * config_.n_mels + j] =
         static_cast<float>(log(std::max(mel_energy, 1.19e-7)));
+  }
+
+  if (const char *e = std::getenv("RS_AUDIO_DUMP_MEL")) {
+    static int dumped = -1;
+    const int want = std::atoi(e);
+    if (dumped != want && frame_idx == want) {
+      dumped = want;
+      FILE *f = std::fopen("/tmp/cpp_mel_filters.f32", "wb");
+      if (f) {
+        std::fwrite(mel_filters_.data(), sizeof(float), mel_filters_.size(), f);
+        std::fclose(f);
+      }
+      FILE *g = std::fopen("/tmp/cpp_mel_row.f64", "wb");
+      if (g) {
+        std::fwrite(&output_mel[out_idx * config_.n_mels], sizeof(float),
+                    (size_t)config_.n_mels, g);
+        std::fclose(g);
+      }
+    }
   }
 }
 

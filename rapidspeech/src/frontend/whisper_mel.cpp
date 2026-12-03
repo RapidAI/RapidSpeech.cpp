@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(_OPENMP)
@@ -71,6 +73,15 @@ WhisperMelExtractor::WhisperMelExtractor(const WhisperMelConfig &config)
   InitMelFilters();
 }
 
+WhisperMelExtractor::WhisperMelExtractor(const WhisperMelConfig &config, std::vector<float> filters)
+    : cfg_(config), mel_filters_(std::move(filters))
+{
+    if (mel_filters_.size() != static_cast<size_t>(cfg_.n_mels) * (cfg_.n_fft / 2 + 1)) {
+        throw std::invalid_argument("Invalid Whisper mel filter shape");
+    }
+    InitTables();
+}
+
 WhisperMelExtractor::~WhisperMelExtractor() = default;
 
 void WhisperMelExtractor::InitTables() {
@@ -128,6 +139,21 @@ void WhisperMelExtractor::InitMelFilters() {
   }
 }
 
+// Shared frame-count helper: reflection padding + frame count with the
+// optional HF trailing-frame drop, for both Compute and ComputeRange.
+static int padded_frame_count(const WhisperMelConfig &cfg,
+                              const std::vector<float> &pcm, int &n_padded) {
+  const int pad = cfg.n_fft / 2;
+  n_padded = (int)pcm.size() + 2 * pad;
+  if (n_padded < cfg.n_fft) return 0;
+  int n_frames = (n_padded - cfg.n_fft) / cfg.hop_length + 1;
+  if (cfg.max_frames > 0 && n_frames > cfg.max_frames) {
+    n_frames = cfg.max_frames;
+  }
+  if (cfg.drop_last_frame && n_frames > 1) n_frames -= 1;
+  return n_frames;
+}
+
 int WhisperMelExtractor::Compute(const std::vector<float> &pcm,
                                  std::vector<float> &out) const {
   const int n_fft   = cfg_.n_fft;
@@ -158,18 +184,13 @@ int WhisperMelExtractor::Compute(const std::vector<float> &pcm,
     padded[pad + pcm.size() + i] = pcm[src];
   }
 
-  // 2. Frame count after centering: floor((N + 2*pad - n_fft) / hop) + 1
-  //    With center=True this is equivalent to ceil(N / hop).
-  const int n_padded = (int)padded.size();
-  if (n_padded < n_fft) {
+  // 2. Frame count after centering (shared helper; handles the HF
+  //    trailing-frame drop and max_frames truncation).
+  int n_padded2 = 0;
+  int n_frames = padded_frame_count(cfg_, pcm, n_padded2);
+  if (n_frames <= 0) {
     out.clear();
     return 0;
-  }
-  int n_frames = (n_padded - n_fft) / hop + 1;
-  // HF WhisperFeatureExtractor drops the trailing STFT frame
-  // (log_spec[:, :-1]): 480000 samples -> 3001 frames -> 3000.
-  if (cfg_.max_frames > 0 && n_frames > cfg_.max_frames) {
-    n_frames = cfg_.max_frames;
   }
 
   // 3. STFT + |X|^2 + mel projection + log10 for every frame.

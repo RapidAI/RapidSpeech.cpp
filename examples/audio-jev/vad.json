@@ -1,0 +1,12 @@
+{
+  "task": "noul",
+  "question_id": "vad",
+  "question": "Is human speech active now?",
+  "criteria": {
+    "true": "Human speech is active now.",
+    "false": "No human speech is active now."
+  },
+  "audio": "../../benchmarks/datasets/zh-news-15s.wav",
+  "streaming": true,
+  "pad_final_chunk": true
+}

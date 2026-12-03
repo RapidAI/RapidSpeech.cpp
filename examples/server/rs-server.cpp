@@ -24,6 +24,7 @@
 #include "httplib.h"
 #include "rs_json.h"
 #include "rs_ws.h"
+#include "rs_jev_server.h"
 
 #include "core/rs_context.h"
 #include "frontend/audio_processor.h"
@@ -2161,7 +2162,8 @@ static bool do_transcribe_vad(const std::string &audio_bytes,
 // Synthesize text → mono float PCM at g_tts.sample_rate.
 static bool do_synthesize(const std::string &text, const std::string &instruct,
                           const std::string &language, int seed, int steps,
-                          std::vector<float> &pcm, std::string &err) {
+                          std::vector<float> &pcm, std::string &err,
+                          float duration_factor = 1.0f) {
     if (!g_have_tts) { err = "no TTS model loaded"; return false; }
 
     if (g_voxcpm2_batch) {
@@ -2187,6 +2189,9 @@ static bool do_synthesize(const std::string &text, const std::string &instruct,
     rs_reset(g_tts.ctx);
     rs_set_tts_params(g_tts.ctx, instruct.c_str(), language.c_str(), seed);
     if (steps > 0) rs_set_tts_diffusion_steps(g_tts.ctx, steps);
+    if (duration_factor != 1.0f) {
+        rs_set_duration_factor(g_tts.ctx, duration_factor);
+    }
     if (rs_push_text(g_tts.ctx, text.c_str()) != RS_OK) {
         err = "rs_push_text failed";
         return false;
@@ -2890,10 +2895,14 @@ static void handle_speech(const httplib::Request &req, httplib::Response &res) {
     std::string language = body["language"].as_string("English");
     int seed = body.contains("seed") ? body["seed"].as_int(42) : 42;
     int steps = body.contains("n_steps") ? body["n_steps"].as_int(0) : 0;
+    float duration_factor = body.contains("speed")
+                                ? (float)body["speed"].as_number(1.0)
+                                : 1.0f;
 
     std::vector<float> pcm;
     std::string err;
-    if (!do_synthesize(text, instruct, language, seed, steps, pcm, err)) {
+    if (!do_synthesize(text, instruct, language, seed, steps, pcm, err,
+                       duration_factor)) {
         send_error(res, 400, err, "server_error");
         return;
     }
@@ -3979,6 +3988,7 @@ static void usage(const char *argv0) {
         "  --tts-segment-max-chars N  Max chars per hybrid TTS segment (default 80)\n"
         "  --mem-log          Log ASR scheduler compute-buffer high-water marks\n"
         "  --asr-reload-every N  Reload ASR after N final segments to release GPU buffers (0=off)\n"
+        "  --jev-model PATH   Load Jev-Tiny GGUF and serve the Jev workbench at /jev/\n"
         "  --ws-log           Log WebSocket connection lifecycle events\n"
         "  --host HOST        HTTP bind host (default 127.0.0.1)\n"
         "  --port PORT        HTTP port (default 8080)\n"
@@ -4041,7 +4051,7 @@ int main(int argc_raw, char **argv_raw) {
 #endif
     }
 
-    std::string asr_model, tts_model, vad_model, host = "127.0.0.1", web_dir;
+    std::string asr_model, tts_model, vad_model, jev_model, host = "127.0.0.1", web_dir;
     int port = 8080, ws_port = -1, threads = 4;
     bool gpu = true, mcp_stdio = false;
     if (const char *p = std::getenv("RS_TTS_STREAM_MODE")) {
@@ -4059,6 +4069,7 @@ int main(int argc_raw, char **argv_raw) {
         };
         if (a == "--asr-model") asr_model = next("--asr-model");
         else if (a == "--tts-model") tts_model = next("--tts-model");
+        else if (a == "--jev-model") jev_model = next("--jev-model");
         else if (a == "--vad-model") vad_model = next("--vad-model");
         else if (a == "--vad-workers") {
             g_vad_workers = std::max(1, atoi(next("--vad-workers")));
@@ -4165,7 +4176,7 @@ int main(int argc_raw, char **argv_raw) {
     g_asr_model_path = asr_model;
     g_model_threads = threads;
     g_model_gpu = gpu;
-    if (asr_model.empty() && tts_model.empty()) {
+    if (asr_model.empty() && tts_model.empty() && jev_model.empty()) {
         fprintf(stderr, "[server] warning: no model given; inference will return "
                         "errors. Pass --asr-model / --tts-model.\n");
     }
@@ -4358,7 +4369,20 @@ int main(int argc_raw, char **argv_raw) {
         return run_mcp_stdio(rpc_out);
     }
 
+    std::unique_ptr<JevServer> jev;
     httplib::Server srv;
+    if (!jev_model.empty()) {
+        try {
+            jev = std::make_unique<JevServer>(jev_model, threads, gpu);
+            const auto web_root = JevServer::find_web_root(argv[0]);
+            jev->register_http(srv, ws_port, web_root);
+            fprintf(stderr, "[server] Jev ready at http://%s:%d/jev/ (WebSocket port %d)\n",
+                    host.c_str(), port, ws_port);
+        } catch (const std::exception &e) {
+            fprintf(stderr, "[server] Jev initialization failed: %s\n", e.what());
+            return 1;
+        }
+    }
     // CORS: allow the web UI (or any browser client) to call the API, including
     // when opened from file://. Also answer preflight OPTIONS for every path.
     srv.set_post_routing_handler([](const httplib::Request &, httplib::Response &res) {
@@ -4487,8 +4511,14 @@ int main(int argc_raw, char **argv_raw) {
         else res.status = 202;
     });
 
+    if (!srv.bind_to_port(host, port)) {
+        fprintf(stderr, "[server] failed to bind %s:%d\n", host.c_str(), port);
+        return 1;
+    }
+
     // WebSocket server on its own port/thread (cpp-httplib is HTTP-only).
     rsws::Server ws;
+    if (jev) jev->register_ws(ws);
     ws.route("/asr/stream", ws_asr_stream);
     ws.route("/asr/vad", ws_asr_vad);
     ws.route("/tts/segmented", ws_tts_segmented);
@@ -4506,7 +4536,7 @@ int main(int argc_raw, char **argv_raw) {
     fprintf(stderr, "[server]   MCP:     POST /mcp\n");
     fprintf(stderr, "[server]   WS:      ws://%s:%d/{asr/stream,asr/vad,tts/segmented,tts/stream}\n",
             host.c_str(), ws_port);
-    bool listened = srv.listen(host, port);
+    bool listened = srv.listen_after_bind();
     if (g_speaker) {
         rs_speaker_free(g_speaker);
         g_speaker = nullptr;

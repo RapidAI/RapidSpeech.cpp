@@ -27,6 +27,7 @@
 
 #include "core/rs_context.h"
 #include "core/rs_model.h"
+#include "frontend/tiktoken_bpe.h"
 #include "ggml-backend.h"
 #include "ggml.h"
 
@@ -46,6 +47,9 @@ class llm_model;
 // Forward-declared; defined in arch/w2v_bert.h.
 namespace w2v_bert { class W2VBertModel; }
 namespace semantic_codec { class SemanticCodecModel; }
+
+// Forward-declared; defined in frontend/wetext_normalizer.h.
+namespace rs { class WeTextNormalizer; }
 
 namespace indextts2 {
 
@@ -98,6 +102,18 @@ struct HParams {
     int sc_vocab        = 8192;
     int sc_hidden       = 1024;
     int sc_codebook_dim = 8;
+
+    // ---- IndexTTS-2.5 (EnhancedCodec + campplus-style conditioning) ----
+    // Set when the GGUF is a 2.5 checkpoint (general.version or the presence
+    // of indextts2.enhanced_codec.* tensors). Switches the decode pipeline to
+    // the 2.5 path: spk_emb_proj prefix, codec decode S_infer, no gpt_layer.
+    bool is_v2_5        = false;
+    int  lang_vocab     = 108;   // lang_embedding rows (107 langs + 1)
+    int  lang_fallback  = 106;   // "common" index — used for unknown langs
+    int  codec_vocos_layers   = 12;
+    int  codec_vocos_dim      = 384;
+    int  codec_vocos_ff       = 2048;
+    float duration_factor = 1.0f;
 
     // ---- Emotion classifier head sizes (8 groups) ----
     std::vector<int> emo_num = { 3, 17, 2, 8, 4, 5, 10, 24 };
@@ -165,7 +181,8 @@ struct PerceiverResampler {
 // gpt_layer MLP). Tensors are again held by name; forward graph in the next CL.
 // -----------------------------------------------------------------------------
 struct S2MelWeights {
-    // models.gpt_layer.0/1/2 (1280→256→128→1024)
+    // models.gpt_layer.0/1/2 (1280→256→128→1024) — IndexTTS-2.0 only; 2.5
+    // feeds the semantic codec output straight into the length regulator.
     ggml_tensor *gpt_layer0_w = nullptr, *gpt_layer0_b = nullptr;
     ggml_tensor *gpt_layer1_w = nullptr, *gpt_layer1_b = nullptr;
     ggml_tensor *gpt_layer2_w = nullptr, *gpt_layer2_b = nullptr;
@@ -175,6 +192,14 @@ struct S2MelWeights {
 
     // models.cfm.estimator.* (DiT depth=13 + WaveNet head)
     std::unordered_map<std::string, ggml_tensor *> cfm;
+};
+
+// -----------------------------------------------------------------------------
+// EnhancedCodec (IndexTTS-2.5 codec.pth): VocosBackbone encoder/decoder +
+// single ResidualVQ. Tensors by name (enc.<i>.convnext.<j>.* etc.).
+// -----------------------------------------------------------------------------
+struct EnhancedCodecWeights {
+    std::unordered_map<std::string, ggml_tensor *> tensors;
 };
 
 // -----------------------------------------------------------------------------
@@ -221,6 +246,15 @@ struct BPETokenizer {
 };
 
 // -----------------------------------------------------------------------------
+// Tiktoken BPE tokenizer (IndexTTS-2.5). Mergeable byte ranks + whisper
+// special-token list, encoded via the upstream pat regex + byte-level BPE.
+// Shared with YuE2 (see frontend/tiktoken_bpe.h); the defaults here are the
+// whisper pattern and the `indextts2.tokenizer.*` GGUF keys, so the call sites
+// below are unchanged.
+// -----------------------------------------------------------------------------
+using TiktokenTokenizer = rstk::TiktokenTokenizer;
+
+// -----------------------------------------------------------------------------
 // Per-request state
 // -----------------------------------------------------------------------------
 struct State : public RSState {
@@ -228,6 +262,7 @@ struct State : public RSState {
     std::string text_in;
     std::string language;
     std::string instruct;
+    int32_t     lang_idx = 0;     // 2.5: index into lang_embedding (0=en …)
     std::vector<int32_t> text_token_ids;
     std::vector<int32_t> emo_text_token_ids;
     std::vector<float>   ref_audio;     // 16k mono, ref for w2v-bert + semantic codec
@@ -280,6 +315,7 @@ struct State : public RSState {
     float temperature = 0.8f;
     float top_p       = 0.8f;
     int   top_k       = 30;
+    float duration_factor = 1.0f; // 2.5: >1 slower, <1 faster (0.5–2.0)
 };
 
 // -----------------------------------------------------------------------------
@@ -312,6 +348,10 @@ public:
     int  GetAudioOutput(RSState &state, float **out_data) override;
     void SetSeed(uint64_t seed) override { seed_ = seed; }
 
+    // Speaking-rate control (IndexTTS-2.5 duration_factor). Applied to the
+    // next Decode via the per-request state.
+    void SetDurationFactor(float factor) override;
+
     // Independent emotion control (mirrors infer_v2.py emotion args).
     bool PushEmotionAudio(RSState &state, const float *samples, int n_samples,
                           int sample_rate, ggml_backend_sched_t sched) override;
@@ -330,6 +370,7 @@ private:
     bool LoadS2Mel(struct ggml_context *gguf_data);
     bool LoadSemanticCodec(struct ggml_context *gguf_data, gguf_context *ctx_gguf,
                            ggml_backend_t backend);
+    bool LoadEnhancedCodec(struct ggml_context *gguf_data);
     bool LoadCampplus(struct ggml_context *gguf_data, gguf_context *ctx_gguf,
                       ggml_backend_t backend);
     bool LoadW2VBert(struct ggml_context *gguf_data, gguf_context *ctx_gguf,
@@ -396,7 +437,20 @@ private:
     // {cond_latents, text_tokens, start_mel}, samples mel codes one-by-one
     // until stop_mel, then performs a second full-context forward to extract
     // hidden states (lm_latent) for the S2Mel stage.
+    // IndexTTS-2.5: prefix = spk_emb_proj(campplus) + 2 zeros + lang emb +
+    // text; no lm_latent second pass (S_infer comes from the codec decode).
     bool RunAR(State &s, ggml_backend_sched_t sched);
+    bool RunAR25(State &s, ggml_backend_sched_t sched);
+
+    // ---- EnhancedCodec (2.5, indextts2_codec.cpp) ------------------------
+    // RunEnhancedCodecQuantize: down → enc → RVQ → codes [T] (host).
+    // RunEnhancedCodecDecode: codes [T] → vq2emb → dec → up → [T*2, 1024].
+    bool RunEnhancedCodecQuantize(State &s, ggml_backend_sched_t sched,
+                                  const float *hidden, int T,
+                                  std::vector<int32_t> &codes);
+    bool RunEnhancedCodecDecode(State &s, ggml_backend_sched_t sched,
+                                const std::vector<int32_t> &codes,
+                                std::vector<float> &out, int &T_out);
 
     // GPT-2 KV-cached single-token step. Used by RunAR.
     bool GPTPrefill(GPTContext &gc, ggml_backend_sched_t sched,
@@ -410,7 +464,10 @@ private:
     // ---- S2Mel forward path (indextts2_s2mel.cpp) -----------------------
     // RunS2Mel: gpt_layer(lm_latent) → length_regulator → CFM Euler solver
     // over the DiT estimator → mel-spectrogram [T_mel, n_mels].
+    // IndexTTS-2.5 overload path: RunS2Mel25 — codec S_infer → LR(×1.72×factor)
+    // → CFM(25 steps, cfg 0.7) with zero prompt_paste → mel.
     bool RunS2Mel(State &s, ggml_backend_sched_t sched);
+    bool RunS2Mel25(State &s, ggml_backend_sched_t sched);
 
     // Smoke harness for S2Mel: when env RS_INDEXTTS2_S2MEL_TEST_DIR is set,
     // loads lm_latent.npy etc. from that dir, runs gpt_layer +
@@ -448,7 +505,8 @@ private:
     uint64_t    seed_ = 0xC05A3ULL;
 
     // ---- Tokenizer / front-end ----
-    BPETokenizer bpe_;
+    BPETokenizer     bpe_;     // 2.0 sentencepiece-unigram
+    TiktokenTokenizer tiktok_; // 2.5 whisper-style tiktoken BPE
 
     // ---- GPT-2 AR ----
     ggml_tensor *text_emb_w_      = nullptr;
@@ -462,6 +520,10 @@ private:
     ggml_tensor *mel_head_w_   = nullptr, *mel_head_b_   = nullptr;
     ggml_tensor *text_head_w_  = nullptr, *text_head_b_  = nullptr;
 
+    // ---- IndexTTS-2.5 conditioning (campplus-style) ----
+    ggml_tensor *spk_emb_proj_w_ = nullptr, *spk_emb_proj_b_ = nullptr;
+    ggml_tensor *lang_emb_w_     = nullptr;
+
     // ---- Conditioning ----
     ConformerEncoder    cond_enc_;       // 6-layer
     PerceiverResampler  cond_perceiver_; // 32 latents
@@ -473,7 +535,8 @@ private:
 
     // ---- S2Mel + Semantic codec + CAMPPlus ----
     S2MelWeights         s2mel_;
-    SemanticCodecWeights sc_;
+    SemanticCodecWeights sc_;          // 2.0 MaskGCT semantic codec
+    EnhancedCodecWeights enc_codec_;   // 2.5 EnhancedCodec (codec.pth)
     std::shared_ptr<::CAMPPlusModel> campplus_model_;
 
     // ---- W2V-BERT 2.0 (loaded from indextts2.w2v_bert.* in the same GGUF) ----
@@ -483,6 +546,9 @@ private:
     // ---- Qwen3 emotion classifier (separate GGUF, lazily loaded) ----
     std::shared_ptr<llm_model> qwen_emo_model_;
     bool qwen_emo_ready_ = false;
+
+    // ---- Text normalization (2.5 zh/en, optional wetext FSTs) ----
+    std::unique_ptr<::rs::WeTextNormalizer> tn_;
 
     // ---- Static matrices ----
     ggml_tensor *spk_matrix_ = nullptr;  // feat1.pt
@@ -500,6 +566,9 @@ private:
     // ---- Backends ----
     ggml_backend_t backend_     = nullptr;
     ggml_backend_t cpu_backend_ = nullptr;
+
+    // Pending duration factor (SetDurationFactor → applied in Decode).
+    float duration_factor_ = 1.0f;
 };
 
 } // namespace indextts2

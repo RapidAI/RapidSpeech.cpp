@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>音频判定工作台 · RapidSpeech</title>
+    <link rel="stylesheet" href="./style.css">
+    <script type="module" src="./app.js"></script>
+</head>
+<body>
+<header class="topbar">
+    <div class="shell top-inner">
+        <a class="brand" href="./"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span> RapidSpeech<span class="brand-suffix">.cpp</span></a>
+        <div id="connection" class="connection" data-state="waiting"><span></span> 正在连接本地模型</div>
+    </div>
+</header>
+<main class="shell">
+    <section class="intro">
+        <span class="eyebrow">QWEN-AUDIO-3.1-JEV-TINY</span>
+        <h1>音频判定工作台</h1>
+        <p>输入音频、提出问题，查看模型给出的答案与概率分布。</p>
+    </section>
+    <div class="mode-tabs" role="group" aria-label="推理模式">
+        <button id="offline" type="button" aria-pressed="true">非流式 <small>整段判定</small></button>
+        <button id="online" type="button" aria-pressed="false">流式 <small>边听边判定</small></button>
+    </div>
+    <div class="workspace">
+        <form class="editor card" id="editor">
+            <h2>判定设置</h2>
+            <div class="task-tabs" role="group" aria-label="输出类型">
+                <button type="button" data-task="choice" aria-pressed="true">选择 <small>Choice</small></button>
+                <button type="button" data-task="noul" aria-pressed="false">判断 <small>Noul</small></button>
+                <button type="button" data-task="score" aria-pressed="false">评分 <small>Score</small></button>
+            </div>
+            <label for="question">问题</label>
+            <textarea id="question" rows="3" required maxlength="4000"></textarea>
+            <div class="criteria-heading"><label id="criteria-label" for="criterion-0">候选答案</label><button id="add" class="text-button" type="button">＋ 添加</button></div>
+            <div id="criteria"></div>
+            <label class="check" id="mapping-field" hidden><input id="mapping" type="checkbox"> 映射为自定义分值</label>
+            <div class="editor-actions">
+                <button class="primary" id="run" type="submit" disabled>开始推理 <span aria-hidden="true">→</span></button>
+                <button class="secondary" id="stop" type="button" hidden>停止录音</button>
+            </div>
+        </form>
+        <div class="output">
+            <section class="card audio-card" aria-labelledby="audio-title">
+                <div class="card-top">
+                    <div><h2 id="audio-title">音频输入</h2><p id="source-name">普通话新闻 · 内置示例</p></div>
+                    <div class="source-actions">
+                        <button id="sample" class="secondary" type="button">内置示例</button>
+                        <label class="secondary upload" for="file">上传音频</label>
+                        <input id="file" type="file" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg" multiple>
+                        <button id="microphone" class="secondary" type="button" hidden>麦克风</button>
+                    </div>
+                </div>
+                <canvas id="waveform" class="waveform" aria-label="音频波形"></canvas>
+                <div id="players"><audio id="player" controls preload="metadata" src="./sample.wav"></audio><audio id="second-player" controls hidden></audio></div>
+            </section>
+            <section class="card results" aria-labelledby="results-title">
+                <div class="card-top"><h2 id="results-title">推理结果</h2><span id="status" role="status">等待推理</span></div>
+                <dl class="metrics">
+                    <div><dt>音频时长</dt><dd id="audio-seconds">—</dd></div>
+                    <div><dt>推理耗时</dt><dd id="inference-ms">—</dd></div>
+                    <div><dt>RTF</dt><dd id="rtf">—</dd></div>
+                    <div id="first-metric" hidden><dt>首个结果</dt><dd id="first-ms">—</dd></div>
+                    <div id="chunk-metric" hidden><dt>最近分块</dt><dd id="chunk-ms">—</dd></div>
+                </dl>
+                <div id="decision" class="decision"><p class="empty">开始推理后，这里会显示判定结果。</p></div>
+                <div id="timeline" hidden>
+                    <div class="timeline-heading"><h3>概率时间轴</h3><span id="cursor-time"></span></div>
+                    <canvas id="chart" aria-label="流式结果概率时间轴"></canvas>
+                    <label class="sr-only" for="seek-result">选择判定时刻</label><input id="seek-result" type="range" min="0" max="0" value="0" aria-label="选择判定时刻">
+                    <div id="legend" class="legend"></div>
+                </div>
+            </section>
+        </div>
+    </div>
+</main>
+</body>
+</html>

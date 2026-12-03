@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Custom mixed-precision ftypes — NOT in ggml.h.
@@ -43,6 +44,12 @@ struct rs_quantize_options {
   int nthread = 4;
   std::vector<std::string> to_quant = {".*"};
   std::vector<std::string> to_skip;
+  // Per-prefix qtype overrides: tensors whose name starts with `prefix`
+  // get quantized to `type` (highest priority, above skip/--pure/bumps).
+  std::vector<std::pair<std::string, enum ggml_type>> prefix_qtypes;
+  // Tensor-name regexes to DROP from the output GGUF entirely (dead weight
+  // for a given inference path). The runtime must not reference them.
+  std::vector<std::string> to_drop;
   std::string imatrix_file;
   std::string model_arch;
   bool voxcpm2_aggressive = false;

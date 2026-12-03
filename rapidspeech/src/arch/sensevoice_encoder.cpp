@@ -99,7 +99,7 @@ model_layer_sanm_forward(const SenseVoiceHParams &hparams,
   struct ggml_tensor *KQ = ggml_mul_mat(ctx, K_h, Q_h);
   // F32 accumulator on CUDA: F16 default overflows for long encoder
   // sequences (50-layer SenseVoice), collapsing softmax distributions.
-  ggml_mul_mat_set_prec(KQ, GGML_PREC_F32);
+  ggml_prec_set_acc(KQ, GGML_PREC_F32);
   struct ggml_tensor *KQ_soft_max =
       ggml_soft_max_ext(ctx, KQ, nullptr, scale, 0.0f);
   struct ggml_tensor *KQV =

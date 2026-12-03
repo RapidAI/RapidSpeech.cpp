@@ -1621,6 +1621,68 @@ static bool cfm_euler(ggml_backend_sched_t sched, const S2MelWeights &w,
         std::fill(z.begin(), z.begin() + (size_t)T_prompt * C, 0.0f);
     }
 
+    // Parity override: load z0.npy (T_total, C) C-fast from the PT dump dir —
+    // makes the whole CFM loop deterministic and diffable.
+    if (const char *dir_c = std::getenv("RS_INDEXTTS2_Z0_OVERRIDE")) {
+        std::string path = dir_c;
+        if (!path.empty() && path.back() != '/') path.push_back('/');
+        path += "z0.npy";
+        FILE *f = std::fopen(path.c_str(), "rb");
+        if (!f) {
+            RS_LOG_WARN("[indextts2] z0 override: open failed: %s",
+                        path.c_str());
+        } else {
+            char magic[10];
+            bool ok = (std::fread(magic, 1, 10, f) == 10 &&
+                       std::memcmp(magic, "\x93NUMPY", 6) == 0);
+            uint16_t hlen = ok ? (uint8_t)magic[8] | ((uint8_t)magic[9] << 8) : 0;
+            std::vector<char> hdr(hlen);
+            if (ok) ok = (std::fread(hdr.data(), 1, hlen, f) == hlen);
+            if (ok) {
+                std::string hs(hdr.begin(), hdr.end());
+                if (hs.find("'<f4'") == std::string::npos) {
+                    RS_LOG_WARN("[indextts2] z0 override: must be f32");
+                    ok = false;
+                } else {
+                    size_t shp = hs.find("'shape':");
+                    size_t lp  = hs.find('(', shp);
+                    int T_z = 0, C_z = 0;
+                    std::sscanf(hs.c_str() + lp + 1, "%d, %d", &T_z, &C_z);
+                    if (T_z != T_total || C_z != C) {
+                        RS_LOG_WARN("[indextts2] z0 override: shape [%d,%d] "
+                                    "!= [%d,%d]",
+                                    T_z, C_z, T_total, C);
+                        ok = false;
+                    } else {
+                        // (T_total, C) row-major; z is stored as (C * T_total)
+                        // C-fast? cfm_euler uses z[i] over (T_total * C) with
+                        // prompt_x/mel dumps assuming [T_total, C] row-major
+                        // (mel_out = z[T_prompt*C:]). Keep the same convention:
+                        // PT z0.npy is (T_total, C) row-major → C-fast in
+                        // memory, matching this z layout.
+                        std::vector<float> z0((size_t)T_z * C_z);
+                        ok = (std::fread(z0.data(), sizeof(float),
+                                         z0.size(), f) == z0.size());
+                        if (ok) {
+                            for (int tt = 0; tt < T_total; ++tt)
+                                for (int cc = 0; cc < C; ++cc)
+                                    z[(size_t)tt * C + cc] =
+                                        z0[(size_t)tt * C_z + cc];
+                            if (T_prompt > 0)
+                                std::fill(z.begin(),
+                                          z.begin() + (size_t)T_prompt * C,
+                                          0.0f);
+                            RS_LOG_INFO("[indextts2] z0 override: loaded "
+                                        "[%d,%d] from %s",
+                                        T_z, C_z, path.c_str());
+                        }
+                    }
+                }
+            }
+            std::fclose(f);
+        }
+    }
+
     std::vector<float> mu_zero((size_t)T_total * D, 0.0f);
     std::vector<float> prompt_zero((size_t)T_total * C, 0.0f);
     std::vector<float> style_zero((size_t)Sty, 0.0f);
@@ -2103,6 +2165,119 @@ bool Model::RunS2Mel(State &s, ggml_backend_sched_t sched) {
                   s.mel_pred.size());
     dump_prod_f32(dump_dir, "mel_pred", s.mel_pred);
     RS_LOG_INFO("[indextts2] S2Mel produced mel of shape [%d, %d] "
+                "(prompt=%d, n_steps=%d)",
+                T_out, hp_.s2mel_n_mels, T_prompt, n_steps);
+    return true;
+}
+
+// -----------------------------------------------------------------------------
+// IndexTTS-2.5 S2Mel path (mirrors infer_v2_5.py infer_generator):
+//
+//   S_infer = codec.decode(codes)          → [T_codec*2, 1024]  (RunEnhancedCodecDecode)
+//   cond = length_regulator(S_infer, ylens = int(T_codec*2 * 1.72 * duration_factor))
+//   vc = cfm.inference([prompt_condition; cond], ref_mel, style,
+//                      25 steps, cfg 0.7)
+//   mel = vc[:, :, ref_mel_T:]
+//
+// The prompt condition is length_regulator(spk_cond_emb, ylens=ref_mel_T)
+// — the raw normalized W2V-BERT hidden states, NOT quantized (2.0 uses
+// S_ref here). The CFM solver zeroes x over the prompt region each step and
+// pastes the prompt mel; the output keeps only the generated region.
+// -----------------------------------------------------------------------------
+bool Model::RunS2Mel25(State &s, ggml_backend_sched_t sched) {
+    if (s.mel_codes.empty()) {
+        RS_LOG_ERR("[indextts2] RunS2Mel25: no mel codes (RunAR must run first)");
+        return false;
+    }
+    const std::string dump_dir = prod_dump_dir();
+    const int T_mel = (int)s.mel_codes.size();
+
+    // 1. S_infer = EnhancedCodec.decode(codes) → [T_codec*2, 1024].
+    std::vector<float> s_infer;
+    int T_sinfer = 0;
+    if (!RunEnhancedCodecDecode(s, sched, s.mel_codes, s_infer, T_sinfer)) {
+        RS_LOG_ERR("[indextts2] RunS2Mel25: EnhancedCodec decode failed");
+        return false;
+    }
+    RS_LOG_INFO("[indextts2] S2Mel25: codec decode → [%d, 1024]", T_sinfer);
+    dump_prod_f32(dump_dir, "S_infer", s_infer);
+    log_vec_stats("[indextts2] S2Mel25 S_infer", s_infer.data(), s_infer.size());
+
+    // 2. length_regulator: target = int(T_sinfer * 1.72 * duration_factor).
+    const float factor = (s.duration_factor > 0.01f) ? s.duration_factor : 1.0f;
+    const int T_out = std::max(1, (int)((double)T_sinfer * 1.72 * factor));
+    std::vector<float> cond;
+    if (!run_length_regulator(sched, s2mel_, hp_, s_infer, T_sinfer, T_out,
+                              cond)) {
+        return false;
+    }
+    dump_prod_f32(dump_dir, "cond", cond);
+    log_vec_stats("[indextts2] S2Mel25 cond", cond.data(), cond.size());
+
+    // 3. Prompt side: mel_fn(ref_22k) + length_regulator(spk_cond_emb).
+    std::vector<float> ref_mel;
+    int T_prompt = 0;
+    if (!s.ref_audio_22k.empty()) {
+        T_prompt = compute_indextts2_ref_mel(hp_, s.ref_audio_22k, ref_mel);
+        if (T_prompt <= 0) {
+            RS_LOG_WARN("[indextts2] S2Mel25: reference mel failed — "
+                        "running without prompt mel");
+            ref_mel.clear();
+            T_prompt = 0;
+        }
+    }
+    if (!ref_mel.empty()) {
+        dump_prod_f32(dump_dir, "ref_mel", ref_mel);
+    }
+
+    std::vector<float> prompt_condition;
+    if (T_prompt > 0 && !s.spk_cond_emb.empty() && s.T_sc > 0 &&
+        (int)s.spk_cond_emb.size() == s.T_sc * hp_.s2mel_lr_in_channels) {
+        if (!run_length_regulator(sched, s2mel_, hp_, s.spk_cond_emb, s.T_sc,
+                                  T_prompt, prompt_condition)) {
+            RS_LOG_ERR("[indextts2] S2Mel25: prompt length_regulator failed");
+            return false;
+        }
+        dump_prod_f32(dump_dir, "prompt_condition", prompt_condition);
+    } else {
+        if (T_prompt > 0) {
+            RS_LOG_WARN("[indextts2] S2Mel25: spk_cond_emb missing — running "
+                        "without prompt conditioning");
+        }
+        T_prompt = 0;
+        ref_mel.clear();
+        prompt_condition.clear();
+    }
+
+    std::vector<float> style((size_t)hp_.s2mel_style_dim, 0.0f);
+    if ((int)s.spk_embedding.size() == hp_.s2mel_style_dim) {
+        style = s.spk_embedding;
+    } else {
+        RS_LOG_WARN("[indextts2] S2Mel25: CAMPPlus style missing — using zeros");
+    }
+    dump_prod_f32(dump_dir, "style", style);
+
+    // 4. CFM Euler, 25 steps, cfg 0.7 (upstream 2.5 defaults). Env-tunable
+    // for the parity harness (RS_INDEXTTS2_S2MEL_NSTEPS / _CFG).
+    int   n_steps = 25;
+    float cfg_rate = 0.7f;
+    const float temperature = 1.0f;
+    if (const char *e = std::getenv("RS_INDEXTTS2_S2MEL_NSTEPS"))
+        n_steps = std::max(1, std::atoi(e));
+    if (const char *e = std::getenv("RS_INDEXTTS2_S2MEL_CFG"))
+        cfg_rate = std::atof(e);
+    RS_LOG_INFO("[indextts2] S2Mel25 CFM start: output=%d prompt=%d total=%d "
+                "n_steps=%d cfg=%.2f factor=%.2f",
+                T_out, T_prompt, T_prompt + T_out, n_steps, cfg_rate, factor);
+    if (!cfm_euler(sched, s2mel_, hp_, s.rng, prompt_condition, cond,
+                   ref_mel, style, T_prompt, T_out, n_steps, cfg_rate,
+                   temperature, s.mel_pred)) {
+        return false;
+    }
+    log_vec_stats("[indextts2] S2Mel25 mel_pred", s.mel_pred.data(),
+                  s.mel_pred.size());
+    dump_prod_f32(dump_dir, "mel_pred", s.mel_pred);
+    RS_LOG_INFO("[indextts2] S2Mel25 produced mel of shape [%d, %d] "
                 "(prompt=%d, n_steps=%d)",
                 T_out, hp_.s2mel_n_mels, T_prompt, n_steps);
     return true;

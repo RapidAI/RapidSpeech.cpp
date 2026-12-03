@@ -214,6 +214,7 @@ Qwen3-ASR, Qwen3-TTS.
     [OpenVoice2](docs/openvoice2.md) · [Kokoro](docs/kokoro.md)
   - VAD — [Silero / FireRedVAD](docs/vad.md)
   - Speaker — [CAMPPlus](docs/campplus.md)
+  - Music — [YuE2](docs/yue2.md) (style + lyrics → 48 kHz stereo song)
 - [Browser / WASM examples](wasm-examples/README.md)
 - [Node.js example](node-api-example/README.md)
 
@@ -255,6 +256,8 @@ Build artifacts are located in the `build/` directory:
 - `rs-asr-offline` — Offline ASR command-line tool
 - `rs-asr-vad-online` — VAD-segmented quasi-streaming ASR command-line tool
 - `rs-asr-online` — True chunked streaming ASR (X-ASR; mic or WAV, live partials)
+- `audio-jev-offline` and `audio-jev-online` — Jev-Tiny audio classification and streaming decisions ([usage](docs/audio-jev.md))
+- `rs-server --jev-model` — Jev-Tiny HTTP, WebSocket, and browser workbench at `/jev/` ([server and bindings](docs/audio-jev.md#server-and-browser))
 - `rs-tts-offline` — Offline TTS command-line tool
 - `rs-server` — OpenAI-compatible HTTP API + MCP server (ASR + TTS)
 - `rs-quantize` — Model quantization tool

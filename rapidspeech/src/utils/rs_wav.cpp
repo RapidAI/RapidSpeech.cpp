@@ -34,6 +34,7 @@ bool load_wav_file(const char *filename, std::vector<float> &data,
   uint16_t num_channels = 0;
   uint32_t samples_per_sec = 0;
   uint16_t bits_per_sample = 0;
+  uint16_t audio_format = 0;
   uint32_t data_size = 0;
 
   // Robustly search for 'fmt ' and 'data' chunks
@@ -41,28 +42,75 @@ bool load_wav_file(const char *filename, std::vector<float> &data,
   uint32_t chunk_size;
   while (file.read(chunk_id, 4) &&
          file.read(reinterpret_cast<char *>(&chunk_size), 4)) {
+    std::streampos chunk_start = file.tellg();
     if (std::strncmp(chunk_id, "fmt ", 4) == 0) {
-      uint16_t audio_format;
+      if (chunk_size < 16) {
+        std::cerr << "[rs_wav] Error: Invalid fmt chunk." << std::endl;
+        return false;
+      }
       file.read(reinterpret_cast<char *>(&audio_format), 2);
       file.read(reinterpret_cast<char *>(&num_channels), 2);
       file.read(reinterpret_cast<char *>(&samples_per_sec), 4);
       file.seekg(6, std::ios::cur); // Skip byteRate and blockAlign
       file.read(reinterpret_cast<char *>(&bits_per_sample), 2);
 
-      if (audio_format != 1 || bits_per_sample != 16) {
-        std::cerr << "[rs_wav] Error: Only 16-bit PCM is supported."
+      // WAVE_FORMAT_EXTENSIBLE stores the real codec in the SubFormat GUID.
+      // Accept PCM and IEEE float subformats so multichannel WAVs produced by
+      // ffmpeg/recorders decode like ordinary WAV files.
+      if (audio_format == 0xfffe) {
+        if (chunk_size < 40) {
+          std::cerr << "[rs_wav] Error: Invalid WAVE_FORMAT_EXTENSIBLE chunk."
+                    << std::endl;
+          return false;
+        }
+        uint16_t cb_size = 0;
+        uint16_t valid_bits_per_sample = 0;
+        uint32_t channel_mask = 0;
+        unsigned char subformat[16] = {};
+        file.read(reinterpret_cast<char *>(&cb_size), 2);
+        file.read(reinterpret_cast<char *>(&valid_bits_per_sample), 2);
+        file.read(reinterpret_cast<char *>(&channel_mask), 4);
+        file.read(reinterpret_cast<char *>(subformat), 16);
+        (void)channel_mask;
+
+        static const unsigned char k_guid_tail[14] = {
+            0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80,
+            0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71};
+        if (cb_size < 22 ||
+            std::memcmp(subformat + 2, k_guid_tail, sizeof(k_guid_tail)) != 0) {
+          std::cerr << "[rs_wav] Error: Unsupported extensible WAV subformat."
+                    << std::endl;
+          return false;
+        }
+        audio_format = (uint16_t)subformat[0] |
+                       ((uint16_t)subformat[1] << 8);
+        if (valid_bits_per_sample != 0 &&
+            valid_bits_per_sample > bits_per_sample) {
+          std::cerr << "[rs_wav] Error: Invalid valid-bits field." << std::endl;
+          return false;
+        }
+      }
+
+      bool supported_pcm =
+          audio_format == 1 &&
+          (bits_per_sample == 8 || bits_per_sample == 16 ||
+           bits_per_sample == 24 || bits_per_sample == 32);
+      bool supported_float = audio_format == 3 && bits_per_sample == 32;
+      if (!supported_pcm && !supported_float) {
+        std::cerr << "[rs_wav] Error: Only PCM WAV (8/16/24/32-bit) or "
+                     "32-bit float WAV is supported."
                   << std::endl;
         return false;
       }
-      // Skip remaining fmt chunk if any (e.g. for non-PCM)
-      if (chunk_size > 16)
-        file.seekg(chunk_size - 16, std::ios::cur);
+      file.seekg(chunk_start + static_cast<std::streamoff>(chunk_size));
+      if (chunk_size & 1) file.seekg(1, std::ios::cur);
     } else if (std::strncmp(chunk_id, "data", 4) == 0) {
       data_size = chunk_size;
       break; // Found the data chunk
     } else {
       // Skip unknown chunks
       file.seekg(chunk_size, std::ios::cur);
+      if (chunk_size & 1) file.seekg(1, std::ios::cur);
     }
   }
 
@@ -71,23 +119,61 @@ bool load_wav_file(const char *filename, std::vector<float> &data,
     return false;
   }
 
-  *sample_rate = static_cast<int>(samples_per_sec);
+  if (sample_rate) *sample_rate = static_cast<int>(samples_per_sec);
 
   // num_samples here is the number of audio frames (time steps)
   int bytes_per_sample = bits_per_sample / 8;
-  int num_samples = data_size / (num_channels * bytes_per_sample);
+  int frame_bytes = num_channels * bytes_per_sample;
+  if (bytes_per_sample <= 0 || frame_bytes <= 0 || data_size < (uint32_t)frame_bytes) {
+    std::cerr << "[rs_wav] Error: Invalid WAV sample layout." << std::endl;
+    return false;
+  }
+  int num_samples = data_size / frame_bytes;
   data.resize(num_samples);
 
-  // Read samples
-  for (int i = 0; i < num_samples; ++i) {
-    int16_t sample = 0;
-    file.read(reinterpret_cast<char *>(&sample), sizeof(int16_t));
-    data[i] = static_cast<float>(sample) / 32768.0f;
+  std::vector<unsigned char> audio_data(data_size);
+  file.read(reinterpret_cast<char *>(audio_data.data()),
+            static_cast<std::streamsize>(audio_data.size()));
+  if (file.gcount() != static_cast<std::streamsize>(audio_data.size())) {
+    std::cerr << "[rs_wav] Error: Truncated WAV data." << std::endl;
+    return false;
+  }
 
-    // Correctly skip the remaining channels for multi-channel files
-    if (num_channels > 1) {
-      file.seekg(bytes_per_sample * (num_channels - 1), std::ios::cur);
+  auto decode_sample = [&](const unsigned char *p) -> float {
+    if (audio_format == 3) {
+      float v = 0.0f;
+      std::memcpy(&v, p, sizeof(float));
+      if (!std::isfinite(v)) return 0.0f;
+      return std::max(-1.0f, std::min(1.0f, v));
     }
+    if (bits_per_sample == 8) {
+      return ((int)p[0] - 128) / 128.0f;
+    }
+    if (bits_per_sample == 16) {
+      int16_t v = 0;
+      std::memcpy(&v, p, sizeof(int16_t));
+      return v / 32768.0f;
+    }
+    if (bits_per_sample == 24) {
+      int32_t v = (int32_t)p[0] | ((int32_t)p[1] << 8) |
+                  ((int32_t)p[2] << 16);
+      if (v & 0x800000) v |= ~0xffffff;
+      return v / 8388608.0f;
+    }
+    int32_t v = 0;
+    std::memcpy(&v, p, sizeof(int32_t));
+    return v / 2147483648.0f;
+  };
+
+  // Downmix multichannel input to mono by averaging channels.
+  for (int i = 0; i < num_samples; ++i) {
+    const unsigned char *frame =
+        audio_data.data() + (size_t)i * (size_t)frame_bytes;
+    double sum = 0.0;
+    for (uint16_t ch = 0; ch < num_channels; ++ch) {
+      sum += decode_sample(frame + (size_t)ch * (size_t)bytes_per_sample);
+    }
+    data[i] = static_cast<float>(sum / (double)num_channels);
   }
 
   return true;

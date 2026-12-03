@@ -1,6 +1,6 @@
 // IndexTTS-2 SentencePiece-unigram tokenizer (Viterbi).
 //
-// Ported from the IndexTTS 1.5 C++ reference (CrispASR/src/indextts.cpp). The
+// Ported from the IndexTTS 1.5 C++ reference . The
 // tokenizer follows the upstream Python pipeline:
 //   indextts/utils/front.py:TextNormalizer.char_rep_map  → CJK punct → ASCII
 //   indextts/utils/common.py:tokenize_by_CJK_char        → space-separate CJK
@@ -13,8 +13,13 @@
 
 #include "indextts2.h"
 
+#include "gguf.h"
+#include "utils/rs_log.h"
+
 #include <algorithm>
+#include <climits>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -227,5 +232,15 @@ std::vector<int32_t> BPETokenizer::encode(const std::string &text) const {
     }
     return result;
 }
+
+// ---------------------------------------------------------------------------
+// Tiktoken BPE tokenizer (IndexTTS-2.5).
+//
+// The encoder itself (whisper pat_str pre-split + byte-level BPE over the
+// mergeable ranks, with allowed_special="all") lives in
+// frontend/tiktoken_bpe.cpp so YuE2 can share it. Rank/special data still
+// comes from GGUF metadata written by the converter
+// (indextts2.tokenizer.tokens_b64 / specials / special_base).
+// ---------------------------------------------------------------------------
 
 } // namespace indextts2

@@ -768,7 +768,7 @@ ggml_tensor *llm_graph_builder::build_multi_head_attn(
   // CUDA Ampere/Turing/Ada uses F16 accumulators by default, which collapses
   // attention scores and produces degenerate softmax. See FunASR Nano F16
   // regression where lm_head logits saturate to token 0.
-  ggml_mul_mat_set_prec(kq, GGML_PREC_F32);
+  ggml_prec_set_acc(kq, GGML_PREC_F32);
 
   kq = ggml_scale(ctx, kq, scale);
 
@@ -935,7 +935,7 @@ ggml_tensor *llm_graph_builder::build_lm_head(ggml_context *ctx,
   ggml_tensor *logits = ggml_mul_mat(ctx, output, cur);
   // Force F32 accumulator: large-vocab GEMM (e.g. Qwen3 151936) overflows
   // F16 accumulators on CUDA Ampere/Turing/Ada, collapsing logits to token 0.
-  ggml_mul_mat_set_prec(logits, GGML_PREC_F32);
+  ggml_prec_set_acc(logits, GGML_PREC_F32);
   return logits;
 }
 
