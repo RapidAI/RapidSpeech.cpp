@@ -5,6 +5,7 @@ on:
     branches: [main, dev]
     paths:
       - 'rapidspeech/python/**'
+      - 'rapidspeech/rust/**'
       - 'rapidspeech/wasm/**'
       - 'wasm-examples/**'
       - 'node-api-example/**'
@@ -28,6 +29,32 @@ on:
         default: 'false'
 
 jobs:
+  rust-bindings:
+    name: Rust on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-2022]
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install libclang on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+
+      - name: Locate libclang on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "LIBCLANG_PATH=$env:ProgramFiles\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build and test the Rust bindings
+        run: cargo test --locked --all-targets --manifest-path rapidspeech/rust/Cargo.toml
+
   # ──────────────────────────────────────────────────────────────────
   # Python: build wheel, run pytest with surface + (cached) Layer 2.
   # Layer 3 only on workflow_dispatch full_models=true.

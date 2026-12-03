@@ -158,6 +158,14 @@ stream retains its model and returns JSON arrays. Free each response with
 [Swift example](../examples/audio-jev/swift/main.swift) shows offline and
 streaming calls.
 
+### Rust (native)
+
+The [Rust example](../rapidspeech/rust/examples/jev.rs) uses `rapidspeech::sys`
+for offline language classification and streaming voice activity detection.
+Run it with `cargo run --manifest-path rapidspeech/rust/Cargo.toml --example jev`.
+See the [Rust usage examples](../rapidspeech/rust/README.md#build-and-run) for
+the arguments to each mode.
+
 ### JavaScript and Node.js (server client)
 
 The browser and Node.js use the same `JevClient` transport. Node.js 22+ has a

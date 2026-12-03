@@ -190,6 +190,7 @@ BigVGAN-v2 vocoder) with 4-mode emotion control (reference audio / vector / text
 | --- | --- | --- |
 | `rapidspeech` CLI | First run, scripts and local tools | [CLI guide](docs/cli.md) |
 | Python API | Application integration and NumPy audio | [Python examples](python-api-examples/README.md) |
+| Rust API | Native ASR, TTS, VAD, and speaker embeddings | [Rust crate and examples](rapidspeech/rust/README.md) |
 | Native C API | Desktop/mobile bindings and embedded runtimes | [`include/rapidspeech.h`](include/rapidspeech.h) |
 | HTTP/WebSocket/MCP | Local services and agent integrations | [Server guide](examples/server/README.md) |
 | Browser WASM | Client-side ASR, VAD and TTS | [WASM guide](wasm-examples/README.md) |

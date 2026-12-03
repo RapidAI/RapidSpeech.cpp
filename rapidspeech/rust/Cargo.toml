@@ -1,0 +1,16 @@
+[package]
+name = "rapidspeech"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Rust bindings for RapidSpeech.cpp"
+repository = "https://github.com/RapidAI/RapidSpeech.cpp"
+links = "rapidspeech_core"
+publish = false
+
+[build-dependencies]
+bindgen = { version = "0.72", default-features = false, features = ["runtime"] }
+cmake = "0.1"
+
+[dev-dependencies]
+hound = "3.5"

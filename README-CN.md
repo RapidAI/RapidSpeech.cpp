@@ -171,6 +171,7 @@ RTF = 处理时间 / 音频时长，越低越快，小于 1 表示快于实时�
 | --- | --- | --- |
 | `rapidspeech` CLI | 首次体验、脚本和本地工具 | [CLI 文档](docs/cli.md) |
 | Python API | 应用集成和 NumPy 音频处理 | [Python 示例](python-api-examples/README.md) |
+| Rust API | 原生语音识别、语音合成、VAD 和说话人嵌入 | [Rust crate 与示例](rapidspeech/rust/README.md) |
 | 原生 C API | 桌面/移动端绑定与嵌入式 runtime | [`include/rapidspeech.h`](include/rapidspeech.h) |
 | HTTP/WebSocket/MCP | 本地服务和 Agent 集成 | [Server 文档](examples/server/README.md) |
 | 浏览器 WASM | 客户端 ASR、VAD 和 TTS | [WASM 文档](wasm-examples/README.md) |
