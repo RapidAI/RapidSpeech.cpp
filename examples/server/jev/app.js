@@ -1,4 +1,5 @@
 import { JevClient, sampleRate, chunkSamples } from "./client.mjs";
+import { mandarinSample, officialDemos, samples } from "./samples.mjs";
 
 const byId = id => document.getElementById(id);
 const client = new JevClient(location.href);
@@ -9,10 +10,10 @@ const defaults = {
     score: ["How clear is the speech in the audio?", ["Unclear", "Somewhat clear", "Very clear"]],
 };
 const settings = { offline: {}, online: {} };
-const defaultSource = () => ({ name: "普通话新闻 · 内置示例", url: "./sample.wav" });
 let mode = "offline";
 let task = "choice";
-let sources = [defaultSource()];
+let sources = [];
+let selectedSample = null;
 let sourceVersion = 0;
 let available = false;
 let active = false;
@@ -43,10 +44,10 @@ function setStatus(text, error = false) {
 
 function updateControls() {
     byId("run").disabled = active || !available;
-    for (const id of ["question", "add", "mapping", "sample", "file", "microphone", "offline", "online"]) {
+    for (const id of ["question", "add", "mapping", "file", "microphone", "offline", "online"]) {
         byId(id).disabled = active;
     }
-    for (const input of document.querySelectorAll(".task-tabs button, .criterion input, .remove")) {
+    for (const input of document.querySelectorAll(".task-tabs button, .criterion input, .remove, .sample-option")) {
         input.disabled = active;
     }
     byId("file").multiple = mode === "offline";
@@ -107,12 +108,48 @@ function renderEditor() {
     updateControls();
 }
 
+function renderSamples() {
+    const options = mode === "offline" ? samples.offline.filter(sample => sample.task === task) : samples.online;
+    byId("sample-source").href = officialDemos + (mode === "offline" ? "#full-clip-demos" : "#streaming");
+    byId("samples").replaceChildren(...options.map(sample => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "sample-option";
+        button.dataset.sample = sample.id;
+        button.disabled = active;
+        button.setAttribute("aria-pressed", sample === selectedSample && sample.task === task);
+        const title = document.createElement("strong");
+        title.textContent = sample.title;
+        const dataset = document.createElement("small");
+        dataset.textContent = sample.dataset;
+        button.append(title, dataset);
+        button.addEventListener("click", () => selectSample(sample));
+        return button;
+    }));
+}
+
+function selectSample(sample) {
+    task = sample.task;
+    settings[mode][task] = {
+        question: sample.question,
+        labels: [...sample.labels],
+        values: sample.labels.map((_, index) => String(sample.values?.[index] ?? index)),
+        mapped: Boolean(sample.values),
+        choiceLabelsOnly: task === "choice" && sample !== mandarinSample,
+    };
+    setSources(sample.audio.map(source => ({ ...source })), sample);
+    renderEditor();
+}
+
 function currentRequest() {
     const set = configuration();
     const labels = set.labels.map(value => value.trim());
     if (!set.question.trim() || labels.some(label => !label)) throw new Error("请填写问题和所有选项。");
     if (task !== "noul" && new Set(labels).size !== labels.length) throw new Error("选项必须互不相同。");
     const request = { task, question: set.question.trim(), criteria: labels };
+    if (task === "choice" && set.choiceLabelsOnly) {
+        request.criteria = Object.fromEntries(labels.map(label => [label, null]));
+    }
     if (task === "noul") request.criteria = { true: labels[0], false: labels[1] };
     if (task === "score" && set.mapped) {
         request.score_values = labels.map((_, index) => Number(set.values[index] ?? index));
@@ -121,6 +158,7 @@ function currentRequest() {
         }
     }
     if (mode === "online") request.pad_final_chunk = true;
+    else if (sources.some(source => source.role)) request.audio_roles = sources.map(source => source.role ?? "input");
     return request;
 }
 
@@ -288,7 +326,14 @@ function pcm16(samples) {
 
 async function decodeSource(source) {
     if (!source.pcm) source.pcm = (async () => {
-        const data = source.file ? await source.file.arrayBuffer() : await (await fetch(source.url)).arrayBuffer();
+        let data;
+        if (source.file) {
+            data = await source.file.arrayBuffer();
+        } else {
+            const response = await fetch(source.url);
+            if (!response.ok) throw new Error("HTTP " + response.status);
+            data = await response.arrayBuffer();
+        }
         const context = new AudioContext({ sampleRate });
         try {
             const decoded = await context.decodeAudioData(data);
@@ -312,10 +357,15 @@ function previewSource() {
     byId("microphone").classList.toggle("active", useMic);
     byId("players").hidden = useMic;
     player.src = sources[0].url;
+    player.setAttribute("aria-label", sources[0].name);
     const second = byId("second-player");
     second.hidden = !sources[1];
-    if (sources[1]) second.src = sources[1].url;
-    else second.removeAttribute("src");
+    if (sources[1]) {
+        second.src = sources[1].url;
+        second.setAttribute("aria-label", sources[1].name);
+    } else {
+        second.removeAttribute("src");
+    }
     byId("source-name").textContent = useMic ? "麦克风 · 16 kHz 单声道" : sources.map(source => source.name).join(" + ");
     waveform = null;
     duration = 0;
@@ -330,11 +380,15 @@ function previewSource() {
     });
 }
 
-function setSources(next) {
+function setSources(next, sample = null) {
     for (const source of sources) {
         if (source.file && !next.includes(source)) URL.revokeObjectURL(source.url);
     }
     sources = next;
+    selectedSample = sample;
+    for (const button of byId("samples").children) {
+        button.setAttribute("aria-pressed", button.dataset.sample === sample?.id);
+    }
     useMic = false;
     clearResults();
     previewSource();
@@ -414,6 +468,7 @@ for (const button of document.querySelectorAll(".task-tabs button")) {
         task = button.dataset.task;
         clearResults();
         renderEditor();
+        renderSamples();
     });
 }
 for (const name of ["offline", "online"]) {
@@ -423,16 +478,15 @@ for (const name of ["offline", "online"]) {
         task = mode === "online" ? "noul" : "choice";
         byId("offline").setAttribute("aria-pressed", mode === "offline");
         byId("online").setAttribute("aria-pressed", mode === "online");
-        if (mode === "online" && sources.length > 1) setSources(sources.slice(0, 1));
-        else {
-            useMic = false;
-            clearResults();
-            previewSource();
+        if (selectedSample) {
+            selectSample(mode === "offline" ? mandarinSample : samples.online[0]);
+        } else {
+            setSources(mode === "online" ? sources.slice(0, 1) : sources);
+            renderEditor();
         }
-        renderEditor();
+        renderSamples();
     });
 }
-byId("sample").onclick = () => setSources([defaultSource()]);
 byId("file").addEventListener("change", event => {
     const files = [...event.target.files];
     event.target.value = "";
@@ -444,6 +498,8 @@ byId("file").addEventListener("change", event => {
 });
 byId("microphone").onclick = () => {
     useMic = true;
+    selectedSample = null;
+    renderSamples();
     clearResults();
     previewSource();
 };
@@ -492,8 +548,8 @@ byId("editor").addEventListener("submit", async event => {
     }
 });
 
-renderEditor();
-previewSource();
+selectSample(mandarinSample);
+renderSamples();
 client.info().then(() => {
     available = true;
     byId("connection").dataset.state = "ready";

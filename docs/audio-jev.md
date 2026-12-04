@@ -93,9 +93,12 @@ cmake --build build --target rs-server
 ./build/rs-server --jev-model jev-tiny-f16.gguf --port 8765 --ws-port 8766
 ```
 
-Open [the Jev workbench](http://127.0.0.1:8765/jev/). Choose offline or
-streaming, edit the question and answer criteria, then upload audio or use the
-built-in Mandarin sample. Streaming also accepts microphone input on localhost.
+Open [the Jev workbench](http://127.0.0.1:8765/jev/). Upload audio or choose a
+sample to fill in the question, answer criteria, and audio. The offline samples
+follow the Choice, Noul, and Score tabs. Streaming offers voice activity and
+rolling SNR samples and accepts microphone input on localhost. The Mandarin
+news sample is served locally and the other recordings are fetched from the
+[official Jev demo](https://qwenaudio.github.io/qwen-audio-jev/).
 File streaming sends 160 ms packets at the audio's pace and draws a probability
 timeline. The slider selects a previous decision.
 

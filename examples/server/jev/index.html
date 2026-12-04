@@ -24,6 +24,13 @@
         <button id="offline" type="button" aria-pressed="true">非流式 <small>整段判定</small></button>
         <button id="online" type="button" aria-pressed="false">流式 <small>边听边判定</small></button>
     </div>
+    <section class="card sample-library" aria-labelledby="sample-title">
+        <div class="card-top">
+            <h2 id="sample-title">样例库</h2>
+            <a id="sample-source" class="sample-source" href="https://qwenaudio.github.io/qwen-audio-jev/" target="_blank" rel="noopener noreferrer">Qwen-Audio-Jev 官方示例 ↗</a>
+        </div>
+        <div id="samples" class="samples" role="group" aria-labelledby="sample-title"></div>
+    </section>
     <div class="workspace">
         <form class="editor card" id="editor">
             <h2>判定设置</h2>
@@ -47,7 +54,6 @@
                 <div class="card-top">
                     <div><h2 id="audio-title">音频输入</h2><p id="source-name">普通话新闻 · 内置示例</p></div>
                     <div class="source-actions">
-                        <button id="sample" class="secondary" type="button">内置示例</button>
                         <label class="secondary upload" for="file">上传音频</label>
                         <input id="file" type="file" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg" multiple>
                         <button id="microphone" class="secondary" type="button" hidden>麦克风</button>

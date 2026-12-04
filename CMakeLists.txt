@@ -706,7 +706,7 @@ if (RS_BUILD_CLI)
     target_link_libraries(rs-kws PRIVATE rapidspeech-core ggml Threads::Threads)
     target_link_libraries(rs-aoq-sim PRIVATE Threads::Threads)
 
-    set(RS_JEV_WEB_FILES index.html style.css app.js client.mjs microphone.js)
+    set(RS_JEV_WEB_FILES index.html style.css app.js client.mjs microphone.js samples.mjs)
     if (RS_ENABLE_PYTHON)
         set(RS_JEV_WEB_INSTALL_DIR server/jev)
     else()

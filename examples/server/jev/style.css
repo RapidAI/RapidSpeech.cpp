@@ -42,6 +42,13 @@ h1 { margin: 8px 0 8px; font-size: clamp(30px, 5.5vw, 49px); line-height: 1.14; 
 small { font-size: 12px; font-weight: 500; margin-left: 3px; }
 .workspace { display: grid; grid-template-columns: minmax(295px, 380px) minmax(0, 1fr); align-items: start; gap: 20px; margin-bottom: 45px; }
 .card { background: var(--white); border: 1px solid var(--line); border-radius: 16px; padding: 22px; box-shadow: 0 8px 25px #42215a08; }
+.sample-library { margin-bottom: 16px; padding-block: 15px; }
+.samples { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 7px; margin-top: 10px; }
+.sample-option { display: grid; gap: 2px; padding: 7px 10px; background: #fbf9fe; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); text-align: left; }
+.sample-option strong { font-size: 13px; }
+.sample-option small { margin-left: 0; color: var(--muted); }
+.sample-option:hover, .sample-option[aria-pressed="true"] { background: var(--light); border-color: #ad94e8; color: var(--violet-dark); }
+.sample-source { color: var(--violet-dark); font-size: 12px; text-underline-offset: 3px; }
 h2 { margin: 0; font-size: 19px; letter-spacing: .01em; }
 h3 { margin: 0; font-size: 14px; }
 .task-tabs { margin: 16px 0 21px; background: #f0eafa; }
