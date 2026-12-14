@@ -1,7 +1,9 @@
 #include "frontend/whisper_mel.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <complex>
 #include <cstring>
 #include <stdexcept>
 #include <thread>
@@ -17,6 +19,57 @@
 #endif
 
 namespace {
+
+constexpr int whisper_fft_size = 400;
+
+// Cooley-Tukey for the stock 400-point Whisper window. Each subtransform
+// reads strided real input and writes to a contiguous segment of the output.
+template<int Size>
+void fft400(const double *input, int stride, std::complex<double> *output,
+            const std::complex<double> *roots) {
+  if constexpr (Size == 1) {
+    output[0] = input[0];
+  } else {
+    constexpr int radix = Size % 2 == 0 ? 2 : 5;
+    constexpr int length = Size / radix;
+    constexpr int root_stride = whisper_fft_size / Size;
+    for (int j = 0; j < radix; ++j) {
+      fft400<length>(input + j * stride, radix * stride, output + j * length, roots);
+    }
+    for (int k = 0; k < length; ++k) {
+      if constexpr (radix == 2) {
+        const auto even = output[k];
+        const auto odd = output[length + k] * roots[k * root_stride];
+        output[k] = even + odd;
+        output[length + k] = even - odd;
+      } else {
+        std::array<std::complex<double>, radix> mixed;
+        for (int bin = 0; bin < radix; ++bin) {
+          auto value = output[k];
+          for (int j = 1; j < radix; ++j) {
+            const int phase = ((k + bin * length) * j) % Size;
+            value += output[j * length + k] * roots[phase * root_stride];
+          }
+          mixed[bin] = value;
+        }
+        for (int bin = 0; bin < radix; ++bin) {
+          output[bin * length + k] = mixed[bin];
+        }
+      }
+    }
+  }
+}
+
+const std::array<std::complex<double>, whisper_fft_size> &fft400_roots() {
+  static const auto roots = [] {
+    std::array<std::complex<double>, whisper_fft_size> values;
+    for (int i = 0; i < whisper_fft_size; ++i) {
+      values[i] = std::polar(1.0, -2.0 * M_PI * i / whisper_fft_size);
+    }
+    return values;
+  }();
+  return roots;
+}
 
 // Real-input DFT for arbitrary N. Ooura's rdft silently truncates non-pow2 N
 // to the largest pow2 below (n_fft=400 → 256), so it cannot be used here —
@@ -96,8 +149,8 @@ void WhisperMelExtractor::InitTables() {
     hann_window_[i] = 0.5 - 0.5 * std::cos(2.0 * M_PI * i / denom);
   }
 
-  // DFT twiddle tables (direct DFT — n_fft=400 is not a power of 2, which
-  // Ooura's rdft silently truncates).
+  if (cfg_.n_fft == whisper_fft_size) return;
+  // Direct DFT fallback for other configured transform lengths.
   cos_tab_.resize(cfg_.n_fft);
   sin_tab_.resize(cfg_.n_fft);
   for (int i = 0; i < cfg_.n_fft; ++i) {
@@ -196,21 +249,36 @@ int WhisperMelExtractor::Compute(const std::vector<float> &pcm,
   // 3. STFT + |X|^2 + mel projection + log10 for every frame.
   //    Output layout: mel-bin slow, frame fast. log_mel[m * n_frames + t].
   std::vector<float> log_mel((size_t)n_mels * n_frames, 0.0f);
+  std::vector<std::pair<int, int>> filter_bounds(n_mels);
+  for (int m = 0; m < n_mels; ++m) {
+    const float *row = mel_filters_.data() + (size_t)m * n_bins;
+    int begin = 0, end = n_bins;
+    while (begin < end && row[begin] == 0.0f) ++begin;
+    while (end > begin && row[end - 1] == 0.0f) --end;
+    filter_bounds[m] = {begin, end};
+  }
 
   auto frame_worker = [&](int t_start, int t_end) {
     std::vector<double> buf(n_fft);
     std::vector<double> power(n_bins);
+    std::array<std::complex<double>, whisper_fft_size> spectrum;
     for (int t = t_start; t < t_end; ++t) {
       const int offset = t * hop;
       for (int j = 0; j < n_fft; ++j) {
         buf[j] = (double)padded[offset + j] * hann_window_[j];
       }
-      real_power_spectrum(buf.data(), n_fft, cos_tab_.data(),
-                          sin_tab_.data(), power.data());
+      if (n_fft == whisper_fft_size) {
+        fft400<whisper_fft_size>(buf.data(), 1, spectrum.data(), fft400_roots().data());
+        for (int k = 0; k < n_bins; ++k) power[k] = std::norm(spectrum[k]);
+      } else {
+        real_power_spectrum(buf.data(), n_fft, cos_tab_.data(),
+                            sin_tab_.data(), power.data());
+      }
       for (int m = 0; m < n_mels; ++m) {
         const float *row = &mel_filters_[(size_t)m * n_bins];
         double acc = 0.0;
-        for (int k = 0; k < n_bins; ++k) {
+        const auto [begin, end] = filter_bounds[m];
+        for (int k = begin; k < end; ++k) {
           acc += (double)row[k] * power[k];
         }
         log_mel[(size_t)m * n_frames + t] =

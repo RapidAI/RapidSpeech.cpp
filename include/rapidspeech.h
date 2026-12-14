@@ -72,6 +72,15 @@ typedef struct {
 
 RS_API rs_jev_model_t *rs_jev_model_load(const char *path, int32_t threads, bool use_gpu,
                                         rs_error_info_t *error);
+// Multiple inference workers share a single set of weights and require CUDA.
+RS_API rs_jev_model_t *rs_jev_model_load_with_workers(const char *path, int32_t threads, bool use_gpu,
+                                                     int32_t frontend_workers, int32_t cuda_workers,
+                                                     rs_error_info_t *error);
+// Offline CUDA microbatching. A batch size of 1 runs requests individually.
+RS_API rs_jev_model_t *rs_jev_model_load_with_batch(const char *path, int32_t threads, bool use_gpu,
+                                                   int32_t frontend_workers, int32_t cuda_workers,
+                                                   int32_t batch_size, int32_t batch_wait_ms,
+                                                   rs_error_info_t *error);
 RS_API void rs_jev_model_free(rs_jev_model_t *model);
 
 // Results are UTF-8 JSON owned by the caller. Free them with rs_jev_json_free.

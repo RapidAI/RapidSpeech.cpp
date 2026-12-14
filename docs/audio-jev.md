@@ -109,6 +109,41 @@ compute time. These timings include feature extraction and model computation.
 File decoding, model loading, network transfer, packet arrival, and time
 waiting for a different request are outside this measurement.
 
+Responses also report `frontend_ms` (PCM to log-mel), `encoder_ms`,
+`decoder_ms`, `frontend_wait_ms`, and `model_wait_ms`. Streaming reports
+these fields for the current chunk. Jev reserves a separate frontend slot for
+streaming. The primary scheduler prioritizes streaming and gives a waiting offline
+request a turn after up to eight consecutive streaming jobs.
+
+For offline CUDA traffic on an RTX 4090 Laptop GPU, start with four CPU frontend
+workers and four CUDA workers. The example allows up to 288 HTTP connection
+workers for burst testing.
+
+```sh
+./build/rs-server --jev-model jev-tiny-q8_0.gguf \
+  --jev-frontend-workers 4 --jev-cuda-workers 4 --http-threads 288
+```
+
+`--jev-frontend-workers` defaults to the smaller of `--threads` and four.
+`--jev-cuda-workers` counts the primary scheduler and defaults to one.
+Additional workers share model weights and keep separate CUDA streams, schedulers
+and temporary buffers. Offline requests can run on any worker. Streaming
+continues to use the primary scheduler. Use `--http-threads` to allow more
+simultaneous HTTP connections while keeping model concurrency bounded.
+
+Experimental offline CUDA microbatching is opt-in via `--jev-batch-size N`
+(1–8, default 1) and `--jev-batch-wait-ms N` (default 2). Requests with the
+same decision head, token count, and ordered clip frame counts can share one
+encoder and decoder batch. The wait controls when to dispatch a partial batch
+once an execution slot is available. Response `metrics.batch_size` reports
+the actual batch size, and `model_wait_ms` includes batching and scheduler
+waits. Encoder and decoder times are measured for the entire batch.
+
+On the RTX 4090 Laptop GPU with Jev Q8_0 and 15.1-second clips, the single-request
+path gave higher throughput. Batched CUDA kernels can also change probabilities
+and labels near decision boundaries. Keep batch size 1 for this configuration
+and validate results on representative inputs before enabling batching.
+
 - `GET /v1/audio/jev` returns the model, audio parameters, and WebSocket address.
 - `POST /v1/audio/jev` accepts multipart `request` (JSON) and one or two
   `audio` parts (raw signed 16-bit little-endian PCM, 16 kHz mono).

@@ -21,6 +21,9 @@
 //   rs-server --asr-model xasr.gguf --tts-model omnivoice.gguf --port 8080
 //   rs-server --asr-model xasr.gguf --mcp-stdio        # MCP over stdio only
 
+#ifndef CPPHTTPLIB_LISTEN_BACKLOG
+#define CPPHTTPLIB_LISTEN_BACKLOG 512
+#endif
 #include "httplib.h"
 #include "rs_json.h"
 #include "rs_ws.h"
@@ -3989,6 +3992,11 @@ static void usage(const char *argv0) {
         "  --mem-log          Log ASR scheduler compute-buffer high-water marks\n"
         "  --asr-reload-every N  Reload ASR after N final segments to release GPU buffers (0=off)\n"
         "  --jev-model PATH   Load Jev-Tiny GGUF and serve the Jev workbench at /jev/\n"
+        "  --jev-frontend-workers N  Concurrent Jev mel jobs (default min(threads, 4))\n"
+        "  --jev-cuda-workers N      Jev CUDA schedulers sharing weights (default 1)\n"
+        "  --jev-batch-size N        Maximum Jev offline CUDA microbatch size (1-8, default 1)\n"
+        "  --jev-batch-wait-ms N     Maximum wait to form a Jev microbatch (default 2 ms)\n"
+        "  --http-threads N          HTTP connection workers (default based on CPU count)\n"
         "  --ws-log           Log WebSocket connection lifecycle events\n"
         "  --host HOST        HTTP bind host (default 127.0.0.1)\n"
         "  --port PORT        HTTP port (default 8080)\n"
@@ -4053,6 +4061,8 @@ int main(int argc_raw, char **argv_raw) {
 
     std::string asr_model, tts_model, vad_model, jev_model, host = "127.0.0.1", web_dir;
     int port = 8080, ws_port = -1, threads = 4;
+    int jev_frontend_workers = 0, jev_cuda_workers = 1, http_threads = 0;
+    int jev_batch_size = 1, jev_batch_wait_ms = 2;
     bool gpu = true, mcp_stdio = false;
     if (const char *p = std::getenv("RS_TTS_STREAM_MODE")) {
         g_tts_stream_mode = normalize_tts_stream_mode(p);
@@ -4070,6 +4080,17 @@ int main(int argc_raw, char **argv_raw) {
         if (a == "--asr-model") asr_model = next("--asr-model");
         else if (a == "--tts-model") tts_model = next("--tts-model");
         else if (a == "--jev-model") jev_model = next("--jev-model");
+        else if (a == "--jev-frontend-workers") {
+            jev_frontend_workers = std::max(1, atoi(next("--jev-frontend-workers")));
+        }
+        else if (a == "--jev-cuda-workers") {
+            jev_cuda_workers = std::max(1, atoi(next("--jev-cuda-workers")));
+        }
+        else if (a == "--jev-batch-size") jev_batch_size = atoi(next("--jev-batch-size"));
+        else if (a == "--jev-batch-wait-ms") jev_batch_wait_ms = atoi(next("--jev-batch-wait-ms"));
+        else if (a == "--http-threads") {
+            http_threads = std::max(1, atoi(next("--http-threads")));
+        }
         else if (a == "--vad-model") vad_model = next("--vad-model");
         else if (a == "--vad-workers") {
             g_vad_workers = std::max(1, atoi(next("--vad-workers")));
@@ -4371,9 +4392,15 @@ int main(int argc_raw, char **argv_raw) {
 
     std::unique_ptr<JevServer> jev;
     httplib::Server srv;
+    if (http_threads > 0) {
+        srv.new_task_queue = [http_threads] { return new httplib::ThreadPool(http_threads); };
+    }
     if (!jev_model.empty()) {
         try {
-            jev = std::make_unique<JevServer>(jev_model, threads, gpu);
+            const int frontend_workers = jev_frontend_workers > 0
+                ? jev_frontend_workers : std::clamp(threads, 1, 4);
+            jev = std::make_unique<JevServer>(jev_model, threads, gpu, frontend_workers, jev_cuda_workers,
+                                               jev_batch_size, jev_batch_wait_ms);
             const auto web_root = JevServer::find_web_root(argv[0]);
             jev->register_http(srv, ws_port, web_root);
             fprintf(stderr, "[server] Jev ready at http://%s:%d/jev/ (WebSocket port %d)\n",

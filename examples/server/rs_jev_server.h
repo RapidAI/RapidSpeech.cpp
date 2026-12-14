@@ -15,8 +15,10 @@
 class JevServer
 {
 public:
-    JevServer(const std::string &path, int threads, bool gpu)
-        : model_(rs_jev_model_load(path.c_str(), threads, gpu, &load_error_), rs_jev_model_free)
+    JevServer(const std::string &path, int threads, bool gpu, int frontend_workers, int cuda_workers,
+              int batch_size, int batch_wait_ms)
+        : model_(rs_jev_model_load_with_batch(path.c_str(), threads, gpu, frontend_workers, cuda_workers,
+                                             batch_size, batch_wait_ms, &load_error_), rs_jev_model_free)
     {
         if (!model_) throw std::runtime_error(load_error_.message);
     }

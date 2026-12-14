@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <mutex>
 #include <set>
@@ -34,6 +36,158 @@ Value metrics(size_t samples, double inference_ms)
     result["rtf"] = inference_ms / (1000 * result["audio_seconds"].as_number());
     return result;
 }
+
+struct StageTiming
+{
+    double frontend_ms = 0;
+    double frontend_wait_ms = 0;
+    double model_wait_ms = 0;
+    double encoder_ms = 0;
+    double decoder_ms = 0;
+    size_t batch_size = 1;
+
+    double wait_ms() const
+    {
+        return frontend_wait_ms + model_wait_ms;
+    }
+
+    void report(Value &result) const
+    {
+        result["frontend_ms"] = frontend_ms;
+        result["frontend_wait_ms"] = frontend_wait_ms;
+        result["model_wait_ms"] = model_wait_ms;
+        result["encoder_ms"] = encoder_ms;
+        result["decoder_ms"] = decoder_ms;
+        result["batch_size"] = batch_size;
+    }
+};
+
+struct OfflineJob
+{
+    JevOfflineInput input;
+    JevHead head;
+    StageTiming timing;
+    Clock::time_point queued;
+    std::vector<float> logits;
+    std::exception_ptr error;
+    bool dispatched = false;
+    bool done = false;
+};
+
+void run_offline(JevModel &model, OfflineJob &job)
+{
+    const auto wait_start = Clock::now();
+    auto lock = model.lock_inference();
+    job.timing.model_wait_ms = elapsed_ms(wait_start);
+    const auto encoder_start = Clock::now();
+    auto encoded = model.encode_prepared_clips(job.input.clips, lock.worker());
+    for (size_t i = 0; i < encoded.size(); ++i) job.input.spans[i].embeddings = std::move(encoded[i]);
+    job.timing.encoder_ms = elapsed_ms(encoder_start);
+    const auto decoder_start = Clock::now();
+    job.logits = model.decode_offline(lock.worker(), job.input.tokens, job.input.spans, job.head);
+    job.timing.decoder_ms = elapsed_ms(decoder_start);
+}
+
+class OfflineBatcher
+{
+public:
+    OfflineBatcher(size_t max_batch, std::chrono::milliseconds wait, size_t workers)
+        : max_batch_(max_batch), wait_(wait), workers_(workers) {}
+
+    void run(JevModel &model, OfflineJob &job)
+    {
+        std::vector<OfflineJob *> batch;
+        batch.reserve(max_batch_);
+        std::unique_lock<std::mutex> lock(mutex_);
+        job.queued = Clock::now();
+        pending_.push_back(&job);
+        changed_.notify_all();
+        const auto deadline = job.queued + wait_;
+        while (!job.dispatched) {
+            if (active_ == workers_) {
+                changed_.wait(lock);
+                continue;
+            }
+            batch.clear();
+            for (auto *candidate : pending_) {
+                if (compatible(job, *candidate)) batch.push_back(candidate);
+                if (batch.size() == max_batch_) break;
+            }
+            if (batch.front() == &job && (batch.size() == max_batch_ || Clock::now() >= deadline)) {
+                for (auto *item : batch) item->dispatched = true;
+                pending_.erase(std::remove_if(pending_.begin(), pending_.end(),
+                                              [](const OfflineJob *item) { return item->dispatched; }),
+                               pending_.end());
+                ++active_;
+                lock.unlock();
+                changed_.notify_all();
+                execute(model, batch);
+                lock.lock();
+                --active_;
+                for (auto *item : batch) item->done = true;
+                changed_.notify_all();
+                break;
+            }
+            if (batch.front() != &job) {
+                changed_.wait(lock);
+            } else {
+                changed_.wait_until(lock, deadline);
+            }
+        }
+        changed_.wait(lock, [&job] { return job.done; });
+        if (job.error) std::rethrow_exception(job.error);
+    }
+
+private:
+    static bool compatible(const OfflineJob &a, const OfflineJob &b)
+    {
+        return a.head == b.head && a.input.tokens.size() == b.input.tokens.size() &&
+               std::equal(a.input.clips.begin(), a.input.clips.end(),
+                          b.input.clips.begin(), b.input.clips.end(),
+                          [](const JevAudioFeatures &x, const JevAudioFeatures &y) { return x.frames == y.frames; });
+    }
+
+    static void execute(JevModel &model, const std::vector<OfflineJob *> &batch)
+    {
+        try {
+            if (batch.size() == 1) {
+                const auto batch_wait = elapsed_ms(batch.front()->queued);
+                run_offline(model, *batch.front());
+                batch.front()->timing.model_wait_ms += batch_wait;
+                return;
+            }
+            std::vector<JevOfflineInput *> inputs;
+            inputs.reserve(batch.size());
+            for (auto *job : batch) inputs.push_back(&job->input);
+            auto lock = model.lock_inference();
+            const auto encoder_start = Clock::now();
+            model.encode_offline_batch(lock.worker(), inputs);
+            const auto decoder_start = Clock::now();
+            const auto logits = model.decode_offline_batch(lock.worker(), inputs, batch.front()->head);
+            const auto finished = Clock::now();
+            const auto stride = logits.size() / batch.size();
+            for (size_t i = 0; i < batch.size(); ++i) {
+                auto &job = *batch[i];
+                job.logits.assign(logits.begin() + i * stride, logits.begin() + (i + 1) * stride);
+                job.timing.model_wait_ms = std::chrono::duration<double, std::milli>(encoder_start - job.queued).count();
+                job.timing.encoder_ms = std::chrono::duration<double, std::milli>(decoder_start - encoder_start).count();
+                job.timing.decoder_ms = std::chrono::duration<double, std::milli>(finished - decoder_start).count();
+                job.timing.batch_size = batch.size();
+            }
+        } catch (...) {
+            const auto error = std::current_exception();
+            for (auto *job : batch) job->error = error;
+        }
+    }
+
+    size_t max_batch_;
+    std::chrono::milliseconds wait_;
+    size_t workers_;
+    size_t active_ = 0;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::vector<OfflineJob *> pending_;
+};
 
 void append(std::vector<int32_t> &tokens, const std::vector<int32_t> &suffix)
 {
@@ -242,13 +396,16 @@ static Value response(const JevRequest &request, const std::vector<float> &logit
     return result;
 }
 
-rsjson::Value classify_jev(JevModel &model, const JevRequest &request,
-                           const std::vector<std::vector<float>> &clips)
+static rsjson::Value classify_jev_request(JevModel &model, const JevRequest &request,
+                                         const std::vector<std::vector<float>> &clips, OfflineBatcher *batcher)
 {
     const auto start = Clock::now();
-    auto tokens = model.tokenize(request.prompt);
+    OfflineJob job{};
+    job.head = request.head;
+    auto &tokens = job.input.tokens;
+    auto &spans = job.input.spans;
+    tokens = model.tokenize(request.prompt);
     append(tokens, model.tokenize(audio_start));
-    std::vector<JevAudioSpan> spans;
     size_t samples = 0;
     for (const auto &clip : clips) {
         const size_t count = model.audio_token_count(clip.size());
@@ -262,14 +419,30 @@ rsjson::Value classify_jev(JevModel &model, const JevRequest &request,
                                      (spans.size() < clips.size() ? audio_start : "<decide>")));
     }
     if (tokens.size() > JevModel::max_tokens) throw std::invalid_argument("Jev context exceeds 2048 tokens");
-    auto encoded = model.encode_clips(clips);
-    for (size_t i = 0; i < clips.size(); ++i) spans[i].embeddings = std::move(encoded[i]);
 
+    auto &timing = job.timing;
+    const auto frontend_start = Clock::now();
+    auto &features = job.input.clips;
+    features.reserve(clips.size());
+    for (const auto &clip : clips) {
+        features.push_back(model.prepare_audio(clip, timing.frontend_wait_ms));
+    }
+    timing.frontend_ms = elapsed_ms(frontend_start) - timing.frontend_wait_ms;
+
+    if (batcher) batcher->run(model, job);
+    else run_offline(model, job);
     size_t winner = 0;
-    const auto logits = model.decode(*model.new_sequence(), tokens, spans, request.head, false);
-    auto result = response(request, logits, winner);
-    result["metrics"] = metrics(samples, elapsed_ms(start));
+    auto result = response(request, job.logits, winner);
+    auto measured = metrics(samples, elapsed_ms(start) - timing.wait_ms());
+    timing.report(measured);
+    result["metrics"] = std::move(measured);
     return result;
+}
+
+rsjson::Value classify_jev(JevModel &model, const JevRequest &request,
+                           const std::vector<std::vector<float>> &clips)
+{
+    return classify_jev_request(model, request, clips, nullptr);
 }
 
 JevStream::JevStream(JevModel &model, JevRequest request)
@@ -281,6 +454,7 @@ JevStream::JevStream(JevModel &model, JevRequest request)
     }
     marker_ = model_.tokenize("<decide_streaming>").front();
     limit_ = (JevModel::max_tokens - tokens_.size()) / 2;
+    auto lock = model_.lock_inference(true);
     sequence_ = model_.new_sequence();
 }
 
@@ -293,9 +467,23 @@ rsjson::Value JevStream::step(size_t valid)
     tokens_.push_back(0);
     tokens_.push_back(marker_);
     try {
-        const std::vector<JevAudioSpan> audio{{offset, model_.encode_audio(chunk_)}};
-        const auto logits = model_.decode(*sequence_, tokens_, audio, request_.head);
-        const double step_ms = elapsed_ms(start);
+        StageTiming stages;
+        const auto frontend_start = Clock::now();
+        const auto features = model_.prepare_stream_audio(chunk_, stages.frontend_wait_ms);
+        stages.frontend_ms = elapsed_ms(frontend_start) - stages.frontend_wait_ms;
+        std::vector<float> logits;
+        {
+            const auto wait_start = Clock::now();
+            auto lock = model_.lock_inference(true);
+            stages.model_wait_ms = elapsed_ms(wait_start);
+            const auto encoder_start = Clock::now();
+            const std::vector<JevAudioSpan> audio{{offset, model_.encode_prepared_audio(features)}};
+            stages.encoder_ms = elapsed_ms(encoder_start);
+            const auto decoder_start = Clock::now();
+            logits = model_.decode(*sequence_, tokens_, audio, request_.head);
+            stages.decoder_ms = elapsed_ms(decoder_start);
+        }
+        const double step_ms = elapsed_ms(start) - stages.wait_ms();
         tokens_.clear();
         used_ = 0;
         samples_ += valid;
@@ -313,6 +501,7 @@ rsjson::Value JevStream::step(size_t valid)
         timing["chunk_ms"] = step_ms;
         timing["chunk_rtf"] = step_ms * JevModel::sample_rate / (1000 * valid);
         timing["first_result_ms"] = first_ms_;
+        stages.report(timing);
         event["metrics"] = std::move(timing);
         return event;
     } catch (...) {
@@ -361,9 +550,18 @@ rsjson::Value JevStream::finish()
 
 struct JevSharedModel
 {
-    JevSharedModel(const char *path, bool gpu, int threads) : model(path, gpu ? "auto" : "cpu", threads) {}
+    JevSharedModel(const char *path, bool gpu, int threads, int frontend_workers, int cuda_workers,
+                   int batch_size, int batch_wait_ms)
+        : model(path, gpu ? "auto" : "cpu", threads, frontend_workers, cuda_workers)
+    {
+        if (batch_size > 1) {
+            if (!model.uses_cuda()) throw std::invalid_argument("Jev offline batching requires a CUDA backend");
+            batcher = std::make_unique<rs::OfflineBatcher>(batch_size, std::chrono::milliseconds(batch_wait_ms),
+                                                        cuda_workers);
+        }
+    }
     rs::JevModel model;
-    std::mutex mutex;
+    std::unique_ptr<rs::OfflineBatcher> batcher;
 };
 
 struct rs_jev_model_t
@@ -375,6 +573,7 @@ struct rs_jev_stream_t
 {
     std::shared_ptr<JevSharedModel> shared;
     rs::JevStream stream;
+    std::mutex mutex;
 };
 
 namespace {
@@ -417,9 +616,29 @@ char *copy_json(const rsjson::Value &result)
 
 rs_jev_model_t *rs_jev_model_load(const char *path, int32_t threads, bool gpu, rs_error_info_t *error)
 {
+    return rs_jev_model_load_with_workers(path, threads, gpu, std::clamp<int32_t>(threads, 1, 4), 1, error);
+}
+
+rs_jev_model_t *rs_jev_model_load_with_workers(const char *path, int32_t threads, bool gpu,
+                                             int32_t frontend_workers, int32_t cuda_workers,
+                                             rs_error_info_t *error)
+{
+    return rs_jev_model_load_with_batch(path, threads, gpu, frontend_workers, cuda_workers, 1, 0, error);
+}
+
+rs_jev_model_t *rs_jev_model_load_with_batch(const char *path, int32_t threads, bool gpu,
+                                           int32_t frontend_workers, int32_t cuda_workers,
+                                           int32_t batch_size, int32_t batch_wait_ms,
+                                           rs_error_info_t *error)
+{
     return jev_api<rs_jev_model_t *>(error, RS_ERR_MODEL_LOAD_FAILED, [&] {
         if (!path || !*path || threads < 1) throw std::invalid_argument("Expected a model path and positive thread count");
-        return new rs_jev_model_t{std::make_shared<JevSharedModel>(path, gpu, threads)};
+        if (batch_size < 1 || batch_size > 8 || batch_wait_ms < 0 || (batch_size > 1 && !gpu)) {
+            throw std::invalid_argument("Jev batch size must be 1 to 8, with nonnegative wait and CUDA for batching");
+        }
+        return new rs_jev_model_t{
+            std::make_shared<JevSharedModel>(path, gpu, threads, frontend_workers, cuda_workers,
+                                             batch_size, batch_wait_ms)};
     });
 }
 
@@ -442,8 +661,7 @@ char *rs_jev_classify(rs_jev_model_t *model, const char *request,
             }
             clips.emplace_back(audio[i].samples, audio[i].samples + audio[i].count);
         }
-        std::lock_guard<std::mutex> lock(model->shared->mutex);
-        return copy_json(rs::classify_jev(model->shared->model, options, clips));
+        return copy_json(rs::classify_jev_request(model->shared->model, options, clips, model->shared->batcher.get()));
     });
 }
 
@@ -452,8 +670,7 @@ rs_jev_stream_t *rs_jev_stream_start(rs_jev_model_t *model, const char *request,
     return jev_api<rs_jev_stream_t *>(error, RS_ERR_INIT_FAILED, [&] {
         if (!model || !request) throw std::invalid_argument("Missing Jev model or request");
         auto options = rs::parse_jev_request(rsjson::parse(request), 1, true);
-        std::lock_guard<std::mutex> lock(model->shared->mutex);
-        return new rs_jev_stream_t{model->shared, {model->shared->model, std::move(options)}};
+        return new rs_jev_stream_t{model->shared, {model->shared->model, std::move(options)}, {}};
     });
 }
 
@@ -461,7 +678,7 @@ char *rs_jev_stream_push(rs_jev_stream_t *stream, const float *pcm, size_t count
 {
     return jev_api<char *>(error, RS_ERR_INFERENCE_FAILED, [&] {
         if (!stream) throw std::invalid_argument("Missing Jev stream");
-        std::lock_guard<std::mutex> lock(stream->shared->mutex);
+        std::lock_guard<std::mutex> lock(stream->mutex);
         return copy_json(stream->stream.push(pcm, count));
     });
 }
@@ -470,7 +687,7 @@ char *rs_jev_stream_finish(rs_jev_stream_t *stream, rs_error_info_t *error)
 {
     return jev_api<char *>(error, RS_ERR_INFERENCE_FAILED, [&] {
         if (!stream) throw std::invalid_argument("Missing Jev stream");
-        std::lock_guard<std::mutex> lock(stream->shared->mutex);
+        std::lock_guard<std::mutex> lock(stream->mutex);
         return copy_json(stream->stream.finish());
     });
 }
@@ -479,7 +696,7 @@ void rs_jev_stream_free(rs_jev_stream_t *stream)
 {
     if (!stream) return;
     auto model = stream->shared;
-    std::lock_guard<std::mutex> lock(model->mutex);
+    auto lock = model->model.lock_inference(true);
     delete stream;
 }
 
