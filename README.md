@@ -170,6 +170,7 @@ a per-model quantization/step matrix.
 | Task | Models | Status |
 | --- | --- | --- |
 | ASR | SenseVoice-small, FunASR-nano, X-ASR (Zipformer2, streaming) | Stable |
+| Offline transcription | [dots.scribe-mini](docs/dots_scribe_mini.md) (speaker labels, timestamps and text as JSON) | Experimental |
 | VAD | Silero VAD, FireRedVAD | Stable |
 | TTS | Kokoro, CosyVoice3, OmniVoice, OpenVoice2, IndexTTS-2 | Active |
 | Speaker | CAMPPlus | Stable |

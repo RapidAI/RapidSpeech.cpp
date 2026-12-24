@@ -1,4 +1,6 @@
 #include "r2t2.h"
+#include "dots_scribe_mini.h"
+#include "dots_scribe_decode.h"
 
 #include "ggml-backend.h"
 #include "ggml.h"
@@ -28,6 +30,7 @@
 // ============================================================================
 
 R2T2Model::R2T2Model() = default;
+R2T2Model::R2T2Model(bool dots_scribe) : dots_scribe_(dots_scribe) {}
 R2T2Model::~R2T2Model() = default;
 
 std::shared_ptr<RSState> R2T2Model::CreateState() {
@@ -151,6 +154,10 @@ bool R2T2Model::LoadLLM(
     llm_model_.reset();
     return false;
   }
+  if (dots_scribe_ && !tensors.count("llm.lm_head.weight")) {
+      RS_LOG_ERR("dots.scribe-mini requires a separate LM head");
+      return false;
+  }
   if (!llm_model_->map_tensors_qwen3(tensors)) {
     RS_LOG_ERR("R2T2: failed to map Qwen3 LLM tensors");
     llm_model_.reset();
@@ -186,8 +193,8 @@ bool R2T2Model::LoadLLM(
     return false;
   }
 
-  RS_LOG_INFO("R2T2 LLM loaded: layers=%d, embd=%d, heads=%d, vocab=%d, "
-              "audio_start=%d, audio_pad=%d, audio_end=%d, asr_text=%d",
+  RS_LOG_INFO("%s LLM loaded: layers=%d, embd=%d, heads=%d, vocab=%d, "
+              "audio_start=%d, audio_pad=%d, audio_end=%d, asr_text=%d", meta_.arch_name.c_str(),
               llm_model_->hparams().n_layer, llm_model_->hparams().n_embd,
               llm_model_->hparams().n_head, llm_model_->hparams().n_vocab,
               audio_start_id_, audio_pad_id_, audio_end_id_, asr_text_id_);
@@ -259,14 +266,14 @@ bool R2T2Model::Load(const std::unique_ptr<rs_context_t> &ctx,
   hparams_.tokens_per_chunk =
       conv_out_len(hparams_.chunk_size); // 100 -> 13
 
-  meta_.arch_name             = "R2T2";
+  meta_.arch_name             = dots_scribe_ ? "DotsScribeMini" : "R2T2";
   meta_.audio_sample_rate     = hparams_.sample_rate;
   meta_.n_mels                = hparams_.n_mels;
   meta_.vocab_size            = hparams_.n_llm_vocab;
   meta_.use_external_frontend = true;
 
-  RS_LOG_INFO("R2T2 hparams: enc d=%d h=%d L=%d ff=%d mels=%d chunk=%d "
-              "tpc=%d window=%d  LLM L=%d d=%d h=%d",
+  RS_LOG_INFO("%s hparams: enc d=%d h=%d L=%d ff=%d mels=%d chunk=%d "
+              "tpc=%d window=%d  LLM L=%d d=%d h=%d", meta_.arch_name.c_str(),
               hparams_.enc_d_model, hparams_.enc_n_head, hparams_.enc_n_layer,
               hparams_.enc_ffn_dim, hparams_.n_mels, hparams_.chunk_size,
               hparams_.tokens_per_chunk, hparams_.n_window_infer,
@@ -568,6 +575,7 @@ bool R2T2Model::RunEncoder(const std::vector<float> &mel_features,
   const int n_embd = (int)cur->ne[0];
   st.audio_embeds.assign((size_t)n_embd * n_valid, 0.0f);
   st.T_audio = n_valid;
+  st.valid_frames = n_valid_frames;
   st.n_embd  = n_embd;
   ggml_backend_tensor_get(cur, st.audio_embeds.data(), 0,
                           (size_t)n_embd * n_valid * sizeof(float));
@@ -636,7 +644,7 @@ bool R2T2Model::RunEncoder(const std::vector<float> &mel_features,
     }
   }
 
-  RS_LOG_INFO("R2T2 encoder: n_chunks=%d n_valid=%d n_embd=%d",
+  RS_LOG_INFO("%s encoder: n_chunks=%d n_valid=%d n_embd=%d", meta_.arch_name.c_str(),
               n_chunks, n_valid, n_embd);
 
   ggml_free(ctx0);
@@ -649,6 +657,10 @@ bool R2T2Model::Encode(const std::vector<float> &input_frames,
   if (!mel_) {
     RS_LOG_ERR("R2T2::Encode: mel extractor uninitialised");
     return false;
+  }
+  if (dots_scribe_ && input_frames.size() > (size_t)hparams_.sample_rate * 2400) {
+      RS_LOG_ERR("dots.scribe-mini: input exceeds 40 minutes, split the recording first");
+      return false;
   }
   // input_frames is raw PCM because meta_.use_external_frontend = true.
   std::vector<float> mel;
@@ -801,13 +813,28 @@ bool R2T2Model::RunLLM(const std::vector<int32_t> &prefix_tokens,
   // Rebuild the prompt split: pre (through <|audio_start|>) and post
   // (<|audio_end|> ... assistant ... prefix tokens).
   std::vector<int32_t> pre_tokens, post_tokens;
-  BuildPromptParts(pre_tokens, post_tokens, prefix_tokens);
+  std::vector<int32_t> order;
+  if (dots_scribe_) {
+      order = dots_scribe::build_prompt(llm_model_->vocab(), st.valid_frames, audio_T,
+                                        pre_tokens, post_tokens);
+      if (std::find(pre_tokens.begin(), pre_tokens.end(), -1) != pre_tokens.end()) {
+          RS_LOG_ERR("dots.scribe-mini: missing prompt or timestamp token");
+          return false;
+      }
+  } else {
+      BuildPromptParts(pre_tokens, post_tokens, prefix_tokens);
+  }
 
   const int n_pre  = (int)pre_tokens.size();
   const int n_post = (int)post_tokens.size();
   const int total_T  = n_pre + audio_T + n_post;
 
-  RS_LOG_INFO("R2T2 RunLLM: pre=%d audio=%d post=%d total=%d", n_pre, audio_T,
+  if (dots_scribe_ && total_T + max_decode_tokens > (int)llm_model_->hparams().n_ctx_train) {
+      RS_LOG_ERR("dots.scribe-mini: recording exceeds model context");
+      return false;
+  }
+
+  RS_LOG_INFO("%s RunLLM: pre=%d audio=%d post=%d total=%d", meta_.arch_name.c_str(), n_pre, audio_T,
               n_post, total_T);
 
   // -------- (a) projection graph: [n_embd, total_T] LLM input --------
@@ -851,6 +878,12 @@ bool R2T2Model::RunLLM(const std::vector<int32_t> &prefix_tokens,
   ggml_set_name(audio_embd_in, "audio_embeds_in");
 
   ggml_tensor *llm_in = ggml_concat(ctx_proj, pre_embd, audio_embd_in, 1);
+  ggml_tensor *row_order = nullptr;
+  if (!order.empty()) {
+      row_order = ggml_new_tensor_1d(ctx_proj, GGML_TYPE_I32, order.size());
+      ggml_set_input(row_order);
+      llm_in = ggml_get_rows(ctx_proj, llm_in, row_order);
+  }
   llm_in = ggml_concat(ctx_proj, llm_in, post_embd, 1);
   ggml_set_output(llm_in);
   ggml_build_forward_expand(gf_proj, llm_in);
@@ -859,6 +892,9 @@ bool R2T2Model::RunLLM(const std::vector<int32_t> &prefix_tokens,
     RS_LOG_ERR("R2T2: failed to allocate projection graph");
     ggml_free(ctx_proj);
     return false;
+  }
+  if (row_order) {
+      ggml_backend_tensor_set(row_order, order.data(), 0, order.size() * sizeof(int32_t));
   }
   ggml_backend_tensor_set(inp_pre, pre_tokens.data(), 0,
                           n_pre * sizeof(int32_t));
@@ -936,8 +972,16 @@ bool R2T2Model::RunLLM(const std::vector<int32_t> &prefix_tokens,
   std::vector<float> logits_host(n_vocab);
   ggml_backend_tensor_get(logits, logits_host.data(), 0,
                           (size_t)n_vocab * sizeof(float));
+  dots_scribe::TranscriptDecoder transcript;
   int32_t best_token = 0;
-  {
+  if (dots_scribe_) {
+      best_token = transcript.select(logits_host, llm_model_->vocab());
+      if (best_token < 0) {
+          ggml_free(ctx_llm);
+          ggml_backend_sched_reset(sched);
+          return false;
+      }
+  } else {
     float best = logits_host[0];
     for (int v = 1; v < n_vocab; ++v) {
       if (logits_host[v] > best) { best = logits_host[v]; best_token = v; }
@@ -1016,7 +1060,9 @@ bool R2T2Model::RunLLM(const std::vector<int32_t> &prefix_tokens,
         ggml_backend_sched_get_backend(sched, n_backends - 1);
     kv_gpu_buf = ggml_backend_alloc_ctx_tensors(ctx_kv, gpu_backend);
     if (!kv_gpu_buf) {
-      RS_LOG_ERR("R2T2: failed to allocate GPU KV buffers");
+      RS_LOG_ERR("Failed to allocate GPU KV buffers");
+      ggml_free(ctx_kv);
+      return false;
     }
     for (int il = 0; il < n_layer; ++il) {
       size_t bytes = (size_t)kv_dim * n_cached_tokens * sizeof(float);
@@ -1096,7 +1142,10 @@ bool R2T2Model::RunLLM(const std::vector<int32_t> &prefix_tokens,
                             (size_t)n_vocab * sizeof(float));
 
     int32_t next_token = 0;
-    {
+    if (dots_scribe_) {
+        next_token = transcript.select(dec_logits_host, llm_model_->vocab());
+        if (next_token < 0) break;
+    } else {
       float best = dec_logits_host[0];
       for (int v = 1; v < n_vocab; ++v) {
         if (dec_logits_host[v] > best) {
@@ -1135,10 +1184,17 @@ bool R2T2Model::RunLLM(const std::vector<int32_t> &prefix_tokens,
     st.token_ids.push_back(next_token);
     best_token = next_token;
     ggml_backend_sched_reset(sched);
+    if (dots_scribe_ && transcript.complete()) break;
   }
 
   if (kv_gpu_buf) ggml_backend_buffer_free(kv_gpu_buf);
   if (ctx_kv) ggml_free(ctx_kv);
+
+  if (dots_scribe_ && !transcript.complete()) {
+      ggml_backend_sched_reset(sched);
+      RS_LOG_ERR("dots.scribe-mini: incomplete transcript after %zu tokens", st.token_ids.size());
+      return false;
+  }
 
   // Detokenize skipping special tokens (HF skip_special_tokens=True).
   std::string text;
@@ -1153,7 +1209,7 @@ bool R2T2Model::RunLLM(const std::vector<int32_t> &prefix_tokens,
   }
   st.tokens.clear();
   st.tokens.push_back(text);
-  RS_LOG_INFO("R2T2: %s", text.c_str());
+  RS_LOG_INFO("%s: %s", meta_.arch_name.c_str(), text.c_str());
   return true;
 }
 
@@ -1223,6 +1279,13 @@ stable_emission(const std::vector<int32_t> &committed,
 
 bool R2T2Model::Decode(RSState &state, ggml_backend_sched_t sched) {
   auto &st = static_cast<R2T2State &>(state);
+  if (dots_scribe_) {
+      st.committed_text.clear();
+      const int budget = std::min(44000, 512 + 24 * (st.valid_frames / 100));
+      if (!RunLLM({}, state, sched, budget)) return false;
+      st.committed_text = st.tokens.front();
+      return true;
+  }
   if (!RunLLM({}, state, sched, MAX_DECODE_TOKENS)) return false;
   // Commit the parsed text.
   auto [lang, text] = ParseOutput(st.tokens.empty() ? "" : st.tokens[0],
@@ -1236,6 +1299,7 @@ bool R2T2Model::Decode(RSState &state, ggml_backend_sched_t sched) {
 
 std::string R2T2Model::GetTranscription(RSState &state) {
   auto &st = static_cast<R2T2State &>(state);
+  if (dots_scribe_) return st.committed_text;
   // Strip the R2T2 LSP chunk-boundary markers ('|') so every consumer
   // (CLI + language bindings) sees clean text. The marker is a model
   // artifact, not transcript content.
@@ -1611,6 +1675,8 @@ rs_register_model_arch(const std::string &arch,
 namespace {
 struct R2T2Registrar {
   R2T2Registrar() {
+    rs_register_model_arch(
+        "DotsScribeMini", []() { return std::make_shared<R2T2Model>(true); });
     rs_register_model_arch(
         "R2T2", []() { return std::make_shared<R2T2Model>(); });
   }

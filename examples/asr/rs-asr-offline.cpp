@@ -151,6 +151,7 @@ struct OfflineArgs {
   int preroll_ms = 0;
   float prob_smooth = 0.3f;
   float max_segment_s = 30.0f;
+  bool explicit_segment_limit = false;
   std::string spk_cluster = "spectral"; // spectral | ahc
   float spk_threshold = 0.5f;           // ahc only
   int num_speakers = 0;                 // 0 = auto
@@ -197,7 +198,7 @@ static void print_usage(const char *prog) {
       << "      --prob-smooth <f>    VAD prob EMA alpha, 0=disable "
          "(default: 0.3)\n"
       << "      --max-segment-s <s>  Max segment length for ASR input "
-         "(default: 30.0)\n"
+         "(default: 30.0, full recording for dots.scribe-mini)\n"
       << "      --hotwords <list>    Comma-separated hotwords for RAG biasing "
          "(FunASRNano)\n"
       << "      --hotword-file <p>   Hotwords file, one per line (# = comment)\n"
@@ -244,6 +245,11 @@ static bool parse_args(int argc, char **argv, OfflineArgs &args) {
       args.prob_smooth = std::stof(argv[++i]);
     } else if (a == "--max-segment-s" && i + 1 < argc) {
       args.max_segment_s = std::stof(argv[++i]);
+      if (!(args.max_segment_s >= 1.0f / 16000 && args.max_segment_s <= 86400)) {
+          std::cerr << "Invalid --max-segment-s\n";
+          return false;
+      }
+      args.explicit_segment_limit = true;
     } else if (a == "--hotwords" && i + 1 < argc) {
       args.hotwords = argv[++i];
     } else if (a == "--hotword-file" && i + 1 < argc) {
@@ -1136,6 +1142,10 @@ int main(int argc, char **argv) {
   }
 
   // ── 4. Filter silent segments & split long segments ────
+  const bool dots_scribe = std::string(meta.arch_name) == "DotsScribeMini";
+  // Speaker IDs and timestamps are local to one prompt. Avoid resetting them
+  // at the generic ASR split interval unless the caller requested a limit.
+  const bool keep_recording = dots_scribe && !args.explicit_segment_limit;
   const int SAMPLE_RATE_F = 16000;
   const float SILENCE_RMS_THRESHOLD = 0.0005f; // below this = completely silent
   const int MAX_SEGMENT_SAMPLES = (int)(args.max_segment_s * SAMPLE_RATE_F);
@@ -1158,7 +1168,7 @@ int main(int argc, char **argv) {
 
     // Split long segments
     int seg_samples = (int)seg.pcm.size();
-    if (seg_samples <= MAX_SEGMENT_SAMPLES) {
+    if (keep_recording || seg_samples <= MAX_SEGMENT_SAMPLES) {
       filtered.push_back(std::move(seg));
     } else {
       int n_splits = (seg_samples + MAX_SEGMENT_SAMPLES - 1) / MAX_SEGMENT_SAMPLES;
@@ -1171,8 +1181,8 @@ int main(int argc, char **argv) {
         int sub_len = sub_end - sub_start;
 
         SpeechSegment sub;
-        sub.start_s = seg.start_s + (float)s * split_dur;
-        sub.end_s = seg.start_s + (float)(s + 1) * split_dur;
+        sub.start_s = seg.start_s + (dots_scribe ? (float)sub_start / SAMPLE_RATE_F : s * split_dur);
+        sub.end_s = seg.start_s + (dots_scribe ? (float)sub_end / SAMPLE_RATE_F : (s + 1) * split_dur);
         sub.pcm.assign(seg.pcm.begin() + sub_start, seg.pcm.begin() + sub_end);
         filtered.push_back(std::move(sub));
         split_count++;
@@ -1188,6 +1198,9 @@ int main(int argc, char **argv) {
   // ── 5. Speaker diarization (if CAMPPlus model provided) ─
   if (filtered.empty()) {
     LOG_INFO("No speech detected in audio");
+    if (dots_scribe) {
+        std::cout << R"({"speaker_count":0,"segments":[]})" << "\n";
+    }
     rs_free(asr_ctx);
     return 0;
   }
@@ -1349,5 +1362,5 @@ int main(int argc, char **argv) {
   // ── Cleanup ────────────────────────────────────────────
   rs_free(asr_ctx);
   rs_clear_error();
-  return 0;
+  return dots_scribe && total_segments != (int)filtered.size() ? 1 : 0;
 }

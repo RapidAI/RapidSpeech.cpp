@@ -664,12 +664,9 @@ bool llm_model::load_hparams(struct gguf_context *ctx_gguf) {
 
   if (arch_str == "qwen3" || arch_str == "FunASRNano" ||
       arch_str == "Qwen3ASR" || arch_str == "MossTranscribeDiarize" ||
-      arch_str == "R2T2") {
+      arch_str == "R2T2" || arch_str == "DotsScribeMini") {
     hparams_.arch = LLM_ARCH_QWEN3;
-    arch_key = (arch_str == "FunASRNano" || arch_str == "Qwen3ASR" ||
-                arch_str == "MossTranscribeDiarize" || arch_str == "R2T2")
-                   ? "qwen3"
-                   : arch_str;
+    arch_key = "qwen3";
   } else if (arch_str == "omnivoice-lm") {
     hparams_.arch = LLM_ARCH_QWEN3;
     arch_key = "omnivoice-lm";

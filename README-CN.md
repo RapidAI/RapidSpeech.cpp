@@ -151,6 +151,7 @@ RTF = 处理时间 / 音频时长，越低越快，小于 1 表示快于实时�
 | 任务 | 模型 | 状态 |
 | --- | --- | --- |
 | ASR | SenseVoice-small, FunASR-nano, X-ASR（Zipformer2，流式） | 稳定 |
+| 离线多说话人转写 | [dots.scribe-mini](docs/dots_scribe_mini.md)（说话人、时间戳和原文 JSON） | 实验性 |
 | VAD | Silero VAD, FireRedVAD | 稳定 |
 | TTS | Kokoro, CosyVoice3, OmniVoice, OpenVoice2, IndexTTS-2 | 活跃开发 |
 | Speaker | CAMPPlus | 稳定 |

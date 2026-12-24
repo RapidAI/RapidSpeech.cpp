@@ -218,10 +218,26 @@ def _store(writer: GGUFWriter, name: str, t: np.ndarray, use_f16: bool,
 # Tokenizer (Qwen3 BPE + special tokens), transformer-free.
 # ----------------------------------------------------------------------------
 
-def _load_tokenizer(hf_dir: Path):
-    tok_json = hf_dir / "tokenizer.json"
-    with open(tok_json, "r", encoding="utf-8") as f:
-        tj = json.load(f)
+def _load_tokenizer(hf_dir: Path, tokenizer_dir=None):
+    if tokenizer_dir is not None:
+        import hashlib
+
+        def read_asset(name):
+            source = hf_dir / name
+            data = source.read_bytes()
+            if data.startswith(b"version https://git-lfs.github.com/spec/v1"):
+                expected = data.split(b"oid sha256:")[1].split()[0].decode()
+                data = (tokenizer_dir / name).read_bytes()
+                if hashlib.sha256(data).hexdigest() != expected:
+                    raise ValueError(f"{name} is an LFS pointer. Supply matching files via --tokenizer-dir")
+            return data.decode("utf-8")
+
+        added = json.loads((hf_dir / "tokenizer_config.json").read_bytes())["added_tokens_decoder"]
+        tj = {"model": {"vocab": json.loads(read_asset("vocab.json")),
+                        "merges": read_asset("merges.txt").splitlines()},
+              "added_tokens": [dict(info, id=int(i)) for i, info in added.items()]}
+    else:
+        tj = json.loads((hf_dir / "tokenizer.json").read_bytes())
     model = tj["model"]
     vocab = model["vocab"]
     merges = model.get("merges", [])
@@ -268,7 +284,7 @@ def _load_tokenizer(hf_dir: Path):
     clean_merges = []
     for m in merges:
         if isinstance(m, str):
-            if not m.startswith("#"):
+            if m and not m.startswith("#version:"):
                 clean_merges.append(m)
         else:
             clean_merges.append(" ".join(m))
@@ -279,7 +295,7 @@ def _load_tokenizer(hf_dir: Path):
 # Main conversion
 # ----------------------------------------------------------------------------
 
-def convert(hf_dir: Path, output: Path, use_f16: bool):
+def convert(hf_dir: Path, output: Path, use_f16: bool, *, dots=False, tokenizer_dir=None):
     print(f"Loading config from {hf_dir}")
     with open(hf_dir / "config.json") as f:
         cfg = json.load(f)
@@ -333,12 +349,13 @@ def convert(hf_dir: Path, output: Path, use_f16: bool):
     print(f"LLM: n_layer={n_llm_layer} n_embd={n_llm_embd} n_head={n_llm_head} "
           f"kv={n_llm_head_kv} head_dim={head_dim} vocab={n_llm_vocab}")
 
-    writer = GGUFWriter(str(output), "R2T2")
+    arch = "DotsScribeMini" if dots else "R2T2"
+    writer = GGUFWriter(str(output), arch)
 
     # --- metadata ---
-    writer.add_string("general.architecture", "R2T2")
-    writer.add_string("general.name", "Confucius4-R2T2")
-    writer.add_string("qwen3a.variant", "r2t2")
+    # GGUFWriter already emits general.architecture.
+    writer.add_string("general.name", "dots.scribe-mini" if dots else "Confucius4-R2T2")
+    writer.add_string("qwen3a.variant", "dots.scribe-mini" if dots else "r2t2")
 
     # Encoder
     writer.add_int32("qwen3a.encoder.n_mels", n_mels)
@@ -373,7 +390,7 @@ def convert(hf_dir: Path, output: Path, use_f16: bool):
     writer.add_int32("qwen3.eos_token_id", eos)
 
     # --- tokenizer ---
-    tokens, merges, special_flags = _load_tokenizer(hf_dir)
+    tokens, merges, special_flags = _load_tokenizer(hf_dir, (tokenizer_dir or hf_dir) if dots else None)
     # Pad the token table to the model's configured vocab size (151936) —
     # embedding rows beyond the tokenizer's own entries decode as "".
     while len(tokens) < n_llm_vocab:
@@ -389,6 +406,8 @@ def convert(hf_dir: Path, output: Path, use_f16: bool):
 
     # --- tensors ---
     sf = SafeTensorsFile(hf_dir / "model.safetensors")
+    if dots and "thinker.lm_head.weight" not in sf.tensors:
+        raise ValueError("dots.scribe-mini requires an untied LM head")
     converted_enc = 0
     converted_llm = 0
     skipped = 0
@@ -401,6 +420,8 @@ def convert(hf_dir: Path, output: Path, use_f16: bool):
             converted_enc += 1
             continue
         gguf_name = llm_name_map(name)
+        if dots and name == "thinker.lm_head.weight":
+            gguf_name = "llm.lm_head.weight"
         if gguf_name is not None:
             t = _bf16_to_f32(sf.load(name))
             _store(writer, gguf_name, t, use_f16, False)

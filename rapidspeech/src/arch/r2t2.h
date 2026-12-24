@@ -112,6 +112,7 @@ struct R2T2Weights {
 class RS_API R2T2Model : public ISpeechModel {
 public:
   R2T2Model();
+  explicit R2T2Model(bool dots_scribe);
   ~R2T2Model() override;
 
   bool Load(const std::unique_ptr<rs_context_t> &ctx,
@@ -138,7 +139,7 @@ public:
   void SetLanguage(const std::string &lang) { language_ = lang; }
 
   // ---- ISpeechModel streaming interface ----
-  bool SupportsStreaming() const override { return true; }
+  bool SupportsStreaming() const override { return !dots_scribe_; }
   // 800 ms chunk: short enough for snappy partials on mic (compute
   // 0.2-0.7 s/chunk on M1 Metal < chunk duration), long enough for stable
   // LSP text. Official R2T2 range is 80 ms-2 s; 160 (1.6 s) trades latency
@@ -159,6 +160,7 @@ public:
   bool FinishStream(RSState &state, ggml_backend_sched_t sched) override;
 
 private:
+  bool dots_scribe_ = false;
   RSModelMeta             meta_;
   R2T2HParams             hparams_;
   R2T2Weights             weights_;
@@ -249,6 +251,7 @@ struct R2T2State : public RSState {
   // Encoded audio embeddings: [n_embd, T_audio], n_embd fast (row-major).
   std::vector<float>   audio_embeds;
   int32_t              T_audio = 0;
+  int32_t              valid_frames = 0;
   int32_t              n_embd  = 0;
 
   // Decode bookkeeping.

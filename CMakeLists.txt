@@ -264,6 +264,8 @@ set(RS_SOURCES
         rapidspeech/src/frontend/seamless_mel.cpp
         rapidspeech/src/arch/qwen3_asr.h
         rapidspeech/src/arch/qwen3_asr.cpp
+        rapidspeech/src/arch/dots_scribe_mini.h
+        rapidspeech/src/arch/dots_scribe_decode.h
         rapidspeech/src/arch/r2t2.h
         rapidspeech/src/arch/r2t2.cpp
         rapidspeech/src/arch/moss_transcribe.h
@@ -890,6 +892,7 @@ if (RS_BUILD_TESTS)
 
     set(TEST_MODULES
             audio_frontend
+            dots_scribe_mini
             cosyvoice3_e2e
             kokoro_metal_convt
             kokoro_en_g2p
