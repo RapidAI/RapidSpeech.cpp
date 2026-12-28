@@ -37,7 +37,7 @@ cd "$BUILD_DIR"
 
 : "${RS_WASM_WEBGPU:=ON}"
 : "${RS_WASM_PTHREADS:=ON}"
-# Text-to-music (YuE2) is off by default: f16 is ~7 GB, past wasm32's 4 GB heap.
+# Opt in to text-to-music for ACE Music Q4_K_M or small YuE2 models.
 : "${RS_WASM_T2M:=OFF}"
 
 cmake .. \

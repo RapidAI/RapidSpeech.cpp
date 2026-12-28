@@ -14,7 +14,7 @@
  *   2 = TTS_OFFLINE
  *   3 = TTS_ONLINE
  *   4 = E2E_SPEECH_LLM
- *   5 = T2M           (text-to-music, YuE2 — needs RS_WASM_T2M=ON)
+ *   5 = T2M           (text-to-music, YuE2 or ACE Music — needs RS_WASM_T2M=ON)
  */
 
 #include "rapidspeech.h"
@@ -304,9 +304,9 @@ int rs_wasm_set_tts_diffusion_steps(int n_steps) {
   return (int)rs_set_tts_diffusion_steps(g_ctx, n_steps);
 }
 
-// ── Text-to-music (YuE2) ────────────────────────────────────
+// ── Text-to-music (YuE2 and ACE Music) ────────────────────────────────────
 //
-// The music exports return an error when YuE2 is excluded from the WASM build.
+// The music exports return an error when music support is excluded from the WASM build.
 
 EMSCRIPTEN_KEEPALIVE
 int rs_wasm_push_music_input(const char *style, const char *lyrics) {

@@ -1,6 +1,6 @@
 # RapidSpeech.cpp Rust bindings
 
-The `rapidspeech` crate provides `Context` for ASR and offline TTS, `Vad` for voice activity detection, and `Speaker` for CAMPPlus embeddings. The `sys` module exposes the native C API, including streaming TTS, Jev and music generation. The C header declares `rs_asr_stream_set_max_audio_s` without an exported implementation, so that declaration is excluded from the generated Rust API.
+The `rapidspeech` crate provides `Context` for ASR, offline TTS and text-to-music, `Vad` for voice activity detection, and `Speaker` for CAMPPlus embeddings. The `sys` module exposes the native C API, including streaming TTS, Jev and music generation. The C header declares `rs_asr_stream_set_max_audio_s` without an exported implementation, so that declaration is excluded from the generated Rust API.
 
 ## Build and run
 
@@ -11,6 +11,9 @@ Run the following from the repository root. Cargo builds and stages the shared n
 ```sh
 git submodule update --init --recursive
 cargo test --locked --all-targets --manifest-path rapidspeech/rust/Cargo.toml
+
+cargo run --manifest-path rapidspeech/rust/Cargo.toml --example music -- \
+    ace-music-v1-flash-q4_k_m.gguf "Instrumental jazz piano" jazz.wav "" 250 16
 
 cargo run --manifest-path rapidspeech/rust/Cargo.toml --example asr -- \
   /path/to/sensevoice.gguf benchmarks/datasets/zh-news-15s.wav

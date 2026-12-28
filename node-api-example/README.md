@@ -3,12 +3,13 @@
 Run RapidSpeech locally from Node.js using the WebAssembly build. **ASR**
 (speech → text, with optional VAD pre-segmentation and 2-pass LLM
 rescoring), **TTS** (text → speech, with optional voice cloning) and
-**TTM** (text → music, YuE2) are supported. No network calls after the
+**TTM** (text → music, YuE2 or ACE Music V1 Flash) are supported. No network calls after the
 WASM module is loaded — model and audio never leave your machine.
 
-TTM needs a WASM build configured with `-DRS_WASM_T2M=ON`, and wasm32's
-4 GB heap cannot hold a full YuE2 checkpoint, so that mode is mostly for
-small test GGUFs.
+TTM needs a WASM build configured with `-DRS_WASM_T2M=ON`. For
+[ACE Music V1 Flash](../docs/ace_music.md#language-bindings), use Q4_K_M
+with NODEFS and start with a short clip. Q8_0 and F16 exceed the wasm32
+file offset limit. A full YuE2 checkpoint also exceeds the wasm32 heap.
 
 ```
 node-api-example/
@@ -67,7 +68,7 @@ node index.js tts -m omnivoice.gguf \
 ```
 node index.js asr -m <model.gguf> -w <audio.wav> [options]
 node index.js tts -m <model.gguf> -t "text"    [options]
-node index.js ttm -m <model.gguf> -l "lyrics"  [options]
+node index.js ttm -m <model.gguf> [-l "lyrics"] [options]
 
 ASR options:
   -w, --wav <path>          Input WAV file (8/16/24/32-bit PCM, mono/stereo)
@@ -91,14 +92,14 @@ TTS options:
   --ref <path>              Reference WAV for voice cloning
   --ref-text <text>         Transcript of the reference audio
 
-TTM options (text-to-music, YuE2 — needs -DRS_WASM_T2M=ON):
+TTM options (YuE2 or ACE Music Q4, requires -DRS_WASM_T2M=ON):
   -s, --style <text>        Music style (default: "melodic instrumental")
   -l, --lyrics <text>       Song lyrics (or --lyrics-file)
   --lyrics-file <path>      Read lyrics from a UTF-8 text file
   -o, --output <path>       Output WAV (default: out.wav)
   --seed <n>                Random seed (-1 = nondeterministic)
   --ode-steps <n>           NAR flow-matching steps (default: 32)
-  --max-tokens <n>          Max AR tokens for the ABC score (default: 9000)
+  --max-tokens <n>          Music token limit (ACE Music uses 25/s, default: 9000)
   --peak-norm <f>           Peak-normalize the output to <f> (0 = off)
 
 Common:
@@ -151,7 +152,7 @@ module. The bridge handles:
 | `rs_wasm_set_use_llm / set_ctc_precheck / set_user_input_prompt` | ASR knobs |
 | `rs_wasm_asr_stream_supported / set_chunk_len / push / finish / reset` | X-ASR true streaming |
 | `rs_wasm_set_tts_params / set_tts_diffusion_steps` | TTS knobs |
-| `rs_wasm_push_music_input / set_music_params / generate_music` | Text-to-music (YuE2, `RS_WASM_T2M=ON`) |
+| `rs_wasm_push_music_input / set_music_params / generate_music` | Text-to-music (YuE2 or ACE Music Q4, `RS_WASM_T2M=ON`) |
 | `rs_wasm_get_audio_channels()` | Channel count of generated audio |
 | `rs_wasm_get_sample_rate / get_arch_name / get_version` | Metadata |
 | `rs_wasm_vad_init / push_audio / drain_segments / drain_frames` | VAD streaming API |

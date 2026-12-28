@@ -1,11 +1,4 @@
-/**
- * rs-ttm-offline.cpp — Text-to-Music Generation (YuE2-3B)
- *
- * This tool generates music from text descriptions using YuE2-3B model.
- *
- * Pipeline: style + lyrics -> AR (ABC score) -> NAR (flow matching latents)
- *           -> Oobleck VAE decoder -> 48 kHz stereo WAV.
- */
+// Offline text-to-music generation with YuE2 or ACE Music V1 Flash.
 
 #include "rapidspeech.h"
 #include <algorithm>
@@ -36,21 +29,21 @@ struct TTMOptions {
 };
 
 static void print_usage(const char *prog) {
-  std::cerr << "Usage: " << prog << " -m <model.gguf> -l \"lyrics\" [options]\n\n"
+  std::cerr << "Usage: " << prog << " -m <model.gguf> [options]\n\n"
             << "Required:\n"
-            << "  -m, --model <path>       YuE2 model path\n"
-            << "  -l, --lyrics <text>      Song lyrics (or --lyrics-file)\n\n"
-            << "Optional:\n"
+            << "  -m, --model <path>       YuE2 or ACE Music V1 Flash GGUF\n"
+            << "\nOptional:\n"
+            << "  -l, --lyrics <text>      Song lyrics (or --lyrics-file)\n"
             << "  -s, --style <text>       Music style (default: melodic instrumental)\n"
             << "  -o, --output <path>      Output WAV (default: output.wav)\n"
             << "      --lyrics-file <path> Read lyrics from a UTF-8 text file\n"
             << "      --seed <n>           Random seed (default: time-based)\n"
-            << "      --max-tokens <n>     Max AR tokens for the ABC score (default: 9000)\n"
+            << "      --max-tokens <n>     Music token limit (ACE: 25/s, default: 9000)\n"
             << "      --temperature <f>    AR sampling temperature (default: 1.0)\n"
             << "      --top-p <f>          AR nucleus sampling (default: 0.95)\n"
             << "      --top-k <n>          AR top-k sampling (default: 100)\n"
             << "      --rep-penalty <f>    AR repetition penalty (default: 1.2)\n"
-            << "      --ode-steps <n>      NAR flow-matching steps (default: 32)\n"
+            << "      --ode-steps <n>      Flow-matching steps (default: 32)\n"
             << "      --peak-norm <f>      Peak-normalize output to <f> (0 = off)\n"
             << "      --gain <f>           Post-gain multiplier (default: 1.0)\n"
             << "      --threads <n>        CPU threads (default: 4)\n"
@@ -200,8 +193,8 @@ int main(int argc, char **argv) {
             << "  SampleRate: " << meta.audio_sample_rate
             << "  Channels: " << meta.audio_channels << "\n";
 
-  if (std::string(meta.arch_name) != "yue2") {
-    std::cerr << "[ttm] ERROR: Not a YuE2 model\n";
+  if (std::string(meta.arch_name) != "yue2" && std::string(meta.arch_name) != "ace-music-v1-flash") {
+    std::cerr << "[ttm] ERROR: Unsupported music model\n";
     rs_free(ctx);
     return 1;
   }

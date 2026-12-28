@@ -128,7 +128,7 @@ RapidSpeech Node.js API Example (WASM-based, ASR + TTS)
 Usage:
   node index.js asr -m <model.gguf> -w <audio.wav> [options]
   node index.js tts -m <model.gguf> -t "text"    [options]
-  node index.js ttm -m <model.gguf> -l "lyrics"  [options]
+  node index.js ttm -m <model.gguf> [-l "lyrics"]  [options]
 
 ASR options:
   -w, --wav <path>          Input WAV file (any sample rate; downstream model decides)
@@ -152,14 +152,14 @@ TTS options:
   --ref <path>              Reference WAV for voice cloning
   --ref-text <text>         Transcript of the reference audio
 
-TTM options (text-to-music, YuE2 — needs a WASM build with -DRS_WASM_T2M=ON):
+TTM options (text-to-music, YuE2 or ACE Music Q4 — needs a WASM build with -DRS_WASM_T2M=ON):
   -s, --style <text>        Music style (default: "melodic instrumental")
   -l, --lyrics <text>       Song lyrics (or --lyrics-file)
   --lyrics-file <path>      Read lyrics from a UTF-8 text file
   -o, --output <path>       Output WAV file (default: out.wav)
   --seed <n>                Random seed (-1 = nondeterministic)
   --ode-steps <n>           NAR flow-matching steps (default: 32)
-  --max-tokens <n>          Max AR tokens for the ABC score (default: 9000)
+  --max-tokens <n>          Music token limit (ACE Music: 25/s) (default: 9000)
   --temperature <f>         AR sampling temperature (default: 1.0)
   --top-p <f>               AR nucleus sampling (default: 0.95)
   --top-k <n>               AR top-k sampling (default: 100)
@@ -277,7 +277,9 @@ async function loadWasmModule() {
     path.join(__dirname, '..', 'wasm-examples', 'rapidspeech-wasm.js'),
     path.join(__dirname, '..', 'rapidspeech', 'wasm', 'build', 'rapidspeech-wasm.js'),
   ];
-  const wasmJsPath = searchPaths.find((p) => fs.existsSync(p));
+  const wasmJsPath = process.env.RS_WASM_MODULE
+    ? path.resolve(process.env.RS_WASM_MODULE)
+    : searchPaths.find((p) => fs.existsSync(p));
   if (!wasmJsPath) {
     console.error('WASM module not found. Build it first:');
     console.error('  cd rapidspeech/wasm && ./build-wasm.sh');
@@ -464,17 +466,28 @@ async function runTts(args) {
   rs.free();
 }
 
-// ── TTM (text-to-music, YuE2) runner ────────────────────────
+// ── TTM (YuE2 or ACE Music Q4) runner ────────────────────────
 async function runTtm(args) {
   const mod = await loadWasmModule();
   const rs  = new RapidSpeechWASM(mod);
 
-  const modelData = fs.readFileSync(args.model);
-  await rs.initMusic(modelData, args.threads);
+  const modelPath = path.resolve(args.model);
+  const size = fs.statSync(modelPath).size;
+  if (size >= 2 ** 32) {
+    throw new Error('GGUF exceeds wasm32 offsets. Use ACE Music Q4_K_M or a native build.');
+  }
+  if (mod.FS.filesystems.NODEFS) {
+    mod.FS.mkdir('/music');
+    mod.FS.mount(mod.FS.filesystems.NODEFS, { root: path.dirname(modelPath) }, '/music');
+    await rs.initMounted('/music/' + path.basename(modelPath), RS_TASK.T2M, args.threads);
+  } else {
+    if (size >= 2 ** 31) throw new Error('Rebuild WASM with RS_WASM_T2M=ON for NODEFS support.');
+    await rs.initMusic(fs.readFileSync(modelPath), args.threads);
+  }
   const channels = rs.getAudioChannels();
   console.log(`Arch:    ${rs.archName}  SR=${rs.sampleRate} Hz  ch=${channels}  version=${rs.version}`);
 
-  rs.setMusicParams({
+  const status = rs.setMusicParams({
     seed: args.seed,
     temperature: args.temperature,
     topP: args.topP,
@@ -483,6 +496,7 @@ async function runTtm(args) {
     maxTokens: args.maxTokens,
     odeSteps: args.odeSteps,
   });
+  if (status !== 0) throw new Error("Invalid music parameters");
   console.log(`Params:  seed=${args.seed} odeSteps=${args.odeSteps} maxTokens=${args.maxTokens}`);
   console.log(`Style:   ${JSON.stringify(args.style)}`);
   console.log(`Lyrics:  ${JSON.stringify(args.lyrics)}`);
@@ -520,7 +534,7 @@ async function main() {
   if (args.help || !args.mode || !args.model
       || (args.mode === 'asr' && !args.wav)
       || (args.mode === 'tts' && !args.text)
-      || (args.mode === 'ttm' && !args.lyrics)) {
+      || (args.mode === 'ttm' && !args.lyrics && !args.style)) {
     if (!args.help) console.error('Error: missing required arguments.\n');
     showHelp();
     process.exit(args.help ? 0 : 1);

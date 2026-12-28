@@ -37,7 +37,8 @@ public:
         http.Post("/v1/audio/jev", [this](const auto &req, auto &res) { classify(req, res); });
         if (!web_root.empty()) {
             http.Get("/jev", [](const auto &, auto &res) { res.set_redirect("/jev/"); });
-            http.set_mount_point("/jev", web_root);
+            // Let the redirect handle /jev before the browser resolves relative URLs.
+            http.set_mount_point("/jev/", web_root);
         }
     }
 

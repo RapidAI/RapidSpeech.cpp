@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120" role="img" aria-label="RapidSpeech"><title>RapidSpeech</title><g transform="translate(10 0) skewX(-10)">
+    <path fill="#00AD98" d="M6 51a5 5 0 0 1 10 0v12a5 5 0 0 1-10 0zM21 39a5 5 0 0 1 10 0v36a5 5 0 0 1-10 0z"/>
+    <path fill="#2755F5" d="M36 18Q36 14 40 14H77C114 14 118 63 86 72L111 100H85L57 67V56H76C93 56 93 32 76 32H36Z"/>
+    <rect fill="#00AD98" x="36" y="39" width="15" height="61" rx="7.5"/>
+</g></svg>

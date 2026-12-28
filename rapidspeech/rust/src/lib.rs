@@ -21,6 +21,11 @@ pub mod sys {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
 
+/// Native music parameters initialized with the library's sampling defaults.
+pub fn default_music_params() -> sys::rs_music_params_t {
+    unsafe { sys::rs_default_music_params() }
+}
+
 /// Common model loading options.
 #[derive(Debug, Clone, Copy)]
 pub struct Options {

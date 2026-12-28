@@ -41,7 +41,7 @@ static void set_error(rs_error_t code, const char *format, ...) {
 // they are driven by rs_generate_music() rather than the ASR/TTS stepping path.
 static bool arch_is_music(const char *arch_name) {
   const std::string arch = arch_name ? arch_name : "";
-  return arch == "yue2" || arch == "stable-audio3";
+  return arch == "ace-music-v1-flash" || arch == "yue2" || arch == "stable-audio3";
 }
 
 // ============================================
@@ -365,7 +365,7 @@ RS_API rs_error_t rs_push_music_input(rs_context_t *ctx, const char *style,
   try {
     if (ctx->processor->PushMusicText(style, lyrics) != 0) {
       set_error(RS_ERR_INVALID_ARGS,
-                "Music input rejected (not a YuE2 model?)");
+                "Music input rejected by model");
       return RS_ERR_INVALID_ARGS;
     }
     return RS_OK;

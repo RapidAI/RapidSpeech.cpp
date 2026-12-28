@@ -46,11 +46,8 @@ endif()
 
 set(GGML_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../ggml")
 
-# Text-to-music (YuE2-3B) arch. OFF by default: the checkpoint is ~7 GB even at
-# f16 while wasm32 caps the heap at 4 GB, so a browser/Node WASM build can only
-# carry it as dead weight. Turn it on to exercise the JS bridge's music path
-# against a small test GGUF.
-option(RS_WASM_T2M "Compile the YuE2 text-to-music arch into the WASM build" OFF)
+# Flash Q4 fits wasm32 when read in stages through a mounted filesystem.
+option(RS_WASM_T2M "Compile YuE2 and ACE Music V1 Flash into the WASM build" OFF)
 
 # Match the root project: some models (e.g. OmniVoice TTS) have tensor names
 # longer than ggml's default GGML_MAX_NAME=64. The standalone WASM project
@@ -111,12 +108,13 @@ set(RS_SOURCES
 
 if (RS_WASM_T2M)
     list(APPEND RS_SOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src/arch/ace_music.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/arch/yue2.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/arch/yue2_ar.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/arch/yue2_nar.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/arch/yue2_tokenizer.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/arch/yue2_vae.cpp
-        # Only YuE2 pulls these in; keeping them inside the option keeps the
+        # Music models use these files; keeping them inside the option keeps the
         # default (ASR/TTS) WASM binary free of the BPE tables.
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/frontend/rs_nfc.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../src/frontend/tiktoken_bpe.cpp
@@ -193,6 +191,12 @@ target_link_options(rapidspeech-wasm PRIVATE
     -sASYNCIFY=1
 )
 
+if (RS_WASM_T2M)
+    target_link_options(rapidspeech-wasm PRIVATE -lnodefs.js -lworkerfs.js -sMAXIMUM_MEMORY=4GB)
+elseif (RS_WASM_PTHREADS)
+    target_link_options(rapidspeech-wasm PRIVATE -sMAXIMUM_MEMORY=2GB)
+endif()
+
 if (RS_WASM_PTHREADS)
     # ALLOW_MEMORY_GROWTH + pthreads requires MAXIMUM_MEMORY to be set so the
     # SharedArrayBuffer can be reallocated safely across workers.
@@ -200,7 +204,6 @@ if (RS_WASM_PTHREADS)
         -pthread
         -sUSE_PTHREADS=1
         -sPTHREAD_POOL_SIZE=4
-        -sMAXIMUM_MEMORY=2GB
     )
 endif()
 

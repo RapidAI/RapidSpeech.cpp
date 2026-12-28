@@ -4,6 +4,8 @@ use rapidspeech::{version, Context, Error, Options, Speaker, Task, Vad};
 fn native_version_and_defaults_are_readable() {
     assert!(!version().is_empty());
     assert!(Options::default().threads > 0);
+    let music = rapidspeech::default_music_params();
+    assert!(music.max_tokens > 0 && music.ode_steps > 0);
 }
 
 #[test]

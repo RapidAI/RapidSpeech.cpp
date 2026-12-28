@@ -1,5 +1,8 @@
 <div align="center">
-<img src="assets/rapid-speech.png" alt="RapidSpeech Logo" width="640" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/rapidspeech-wave/rapidspeech-dark.svg" />
+  <img src="assets/rapidspeech-wave/rapidspeech.svg" alt="RapidSpeech Logo" width="640" />
+</picture>
 
 <h1>RapidSpeech.cpp</h1>
 
@@ -216,7 +219,7 @@ Qwen3-ASR, Qwen3-TTS.
     [OpenVoice2](docs/openvoice2.md) · [Kokoro](docs/kokoro.md)
   - VAD — [Silero / FireRedVAD](docs/vad.md)
   - Speaker — [CAMPPlus](docs/campplus.md)
-  - Music — [YuE2](docs/yue2.md) (style + lyrics → 48 kHz stereo song)
+  - Music — [ACE Music V1 Flash](docs/ace_music.md), [YuE2](docs/yue2.md) (style + lyrics → 48 kHz stereo song)
 - [Browser / WASM examples](wasm-examples/README.md)
 - [Node.js example](node-api-example/README.md)
 

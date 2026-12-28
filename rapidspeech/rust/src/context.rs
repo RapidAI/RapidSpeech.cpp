@@ -103,6 +103,30 @@ impl Context {
         })
     }
 
+    /// Set the sampling and flow parameters for subsequent music requests.
+    pub fn set_music_params(&mut self, params: &sys::rs_music_params_t) -> Result<()> {
+        check_status("setting music parameters", || unsafe {
+            sys::rs_set_music_params(self.raw.as_ptr(), params)
+        })
+    }
+
+    /// Generate an owned interleaved PCM buffer. Omit lyrics for an instrumental.
+    pub fn generate_music(&mut self, style: &str, lyrics: Option<&str>) -> Result<Vec<f32>> {
+        let style = CString::new(style)?;
+        let lyrics = CString::new(lyrics.unwrap_or_default())?;
+        check_status("setting music input", || unsafe {
+            sys::rs_push_music_input(self.raw.as_ptr(), style.as_ptr(), lyrics.as_ptr())
+        })?;
+        check_status("generating music", || unsafe {
+            sys::rs_generate_music(self.raw.as_ptr())
+        })?;
+        let pcm = self.audio_output()?;
+        if pcm.is_empty() {
+            return Err(Error::InvalidOutput("empty music output"));
+        }
+        Ok(pcm)
+    }
+
     /// Configure a model's language, voice description and seed before pushing text.
     pub fn set_tts_params(
         &mut self,

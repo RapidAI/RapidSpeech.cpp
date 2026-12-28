@@ -311,6 +311,57 @@ rs_context_t::create_extra_gpu_scheds(int n) {
 #endif
 }
 
+static bool load_model_weights(rs_context_t *ctx, bool prefer_cpu) {
+  const auto &params = ctx->params;
+  // 4. Allocate physical memory buffers on the appropriate backend.
+  //    CPU-preferring models get CPU weights to avoid cross-device copies.
+  int weight_backend_idx = prefer_cpu ? (int)ctx->backends.size() - 1 : 0;
+  ggml_backend_buffer_t weight_buffer =
+      ggml_backend_alloc_ctx_tensors(ctx->gguf_data, ctx->backends[weight_backend_idx]);
+  if (weight_buffer) {
+    ctx->weight_buffers.push_back(weight_buffer);
+  }
+
+  // 5. Load tensor data from the binary blob in the file
+  FILE *f = fopen(params.model_path, "rb");
+  if (!f) {
+    RS_LOG_ERR("Failed to open model file for data loading: %s",
+               params.model_path);
+    return false;
+  }
+
+  size_t data_offset = gguf_get_data_offset(ctx->ctx_gguf);
+  int64_t n_tensors = gguf_get_n_tensors(ctx->ctx_gguf);
+  std::vector<char> read_buf;
+
+  for (int64_t i = 0; i < n_tensors; ++i) {
+    const char *name = gguf_get_tensor_name(ctx->ctx_gguf, i);
+    struct ggml_tensor *t = ggml_get_tensor(ctx->gguf_data, name);
+
+    if (t) {
+      size_t t_offset = gguf_get_tensor_offset(ctx->ctx_gguf, i);
+      size_t t_size = ggml_nbytes(t);
+
+      if (t_size > 0) {
+        if (read_buf.size() < t_size)
+          read_buf.resize(t_size);
+
+        fseek(f, data_offset + t_offset, SEEK_SET);
+        if (fread(read_buf.data(), 1, t_size, f) != t_size) {
+          RS_LOG_ERR("Failed to read data for tensor: %s", name);
+          fclose(f);
+          return false;
+        }
+
+        ggml_backend_tensor_set(t, read_buf.data(), 0, t_size);
+      }
+    }
+  }
+  fclose(f);
+
+  return true;
+}
+
 rs_context_t *rs_context_init_internal(rs_init_params_t params) {
   auto ctx = std::make_unique<rs_context_t>();
   ctx->params = params;
@@ -374,51 +425,10 @@ rs_context_t *rs_context_init_internal(rs_init_params_t params) {
     }
   }
 
-  // 4. Allocate physical memory buffers on the appropriate backend.
-  //    CPU-preferring models get CPU weights to avoid cross-device copies.
-  int weight_backend_idx = prefer_cpu ? (int)ctx->backends.size() - 1 : 0;
-  ggml_backend_buffer_t weight_buffer =
-      ggml_backend_alloc_ctx_tensors(ctx->gguf_data, ctx->backends[weight_backend_idx]);
-  if (weight_buffer) {
-    ctx->weight_buffers.push_back(weight_buffer);
-  }
-
-  // 5. Load tensor data from the binary blob in the file
-  FILE *f = fopen(params.model_path, "rb");
-  if (!f) {
-    RS_LOG_ERR("Failed to open model file for data loading: %s",
-               params.model_path);
+  // Flash stages share the file but never need to be resident together.
+  if (arch != "ace-music-v1-flash" && !load_model_weights(ctx.get(), prefer_cpu)) {
     return nullptr;
   }
-
-  size_t data_offset = gguf_get_data_offset(ctx->ctx_gguf);
-  int64_t n_tensors = gguf_get_n_tensors(ctx->ctx_gguf);
-  std::vector<char> read_buf;
-
-  for (int64_t i = 0; i < n_tensors; ++i) {
-    const char *name = gguf_get_tensor_name(ctx->ctx_gguf, i);
-    struct ggml_tensor *t = ggml_get_tensor(ctx->gguf_data, name);
-
-    if (t) {
-      size_t t_offset = gguf_get_tensor_offset(ctx->ctx_gguf, i);
-      size_t t_size = ggml_nbytes(t);
-
-      if (t_size > 0) {
-        if (read_buf.size() < t_size)
-          read_buf.resize(t_size);
-
-        fseek(f, data_offset + t_offset, SEEK_SET);
-        if (fread(read_buf.data(), 1, t_size, f) != t_size) {
-          RS_LOG_ERR("Failed to read data for tensor: %s", name);
-          fclose(f);
-          return nullptr;
-        }
-
-        ggml_backend_tensor_set(t, read_buf.data(), 0, t_size);
-      }
-    }
-  }
-  fclose(f);
 
   // 6. Create model instance from registered architectures
   auto it = get_model_registry().find(arch);

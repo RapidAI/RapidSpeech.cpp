@@ -326,7 +326,7 @@ private:
 };
 
 // -----------------------------------------------------------------------------
-// Text-to-music (YuE2-3B)
+// Text-to-music (YuE2 and ACE Music V1 Flash)
 // -----------------------------------------------------------------------------
 
 class RSMusicGenerator {
@@ -346,11 +346,11 @@ public:
         }
 
         rs_model_meta_t m = rs_get_model_meta(ctx_);
-        if (std::string(m.arch_name) != "yue2") {
+        if (std::string(m.arch_name) != "yue2" && std::string(m.arch_name) != "ace-music-v1-flash") {
             rs_free(ctx_);
             ctx_ = nullptr;
             throw std::runtime_error(
-                std::string("Not a YuE2 music model (arch='") + m.arch_name + "')");
+                std::string("Unsupported music model (arch='") + m.arch_name + "')");
         }
         channels_ = m.audio_channels > 0 ? m.audio_channels : 2;
         sample_rate_ = m.audio_sample_rate;
@@ -820,14 +820,13 @@ PYBIND11_MODULE(rapidspeech, m) {
     m.attr("AsrOffline")      = m.attr("asr_offline");
     m.attr("TtsSynthesizer")  = m.attr("tts_synthesizer");
 
-    // ── Text-to-music (YuE2) ───────────────────────────────────────
+    // ── Text-to-music (YuE2 and ACE Music) ───────────────────────────────────────
     py::class_<RSMusicGenerator>(m, "music_generator")
         .def(py::init<const std::string &, int, bool>(),
              py::arg("model_path"),
              py::arg("n_threads") = 4,
              py::arg("use_gpu")   = true,
-             "Load a YuE2 text-to-music model (raises if the GGUF is not a "
-             "`yue2` architecture).")
+             "Load a YuE2 or ACE Music V1 Flash GGUF.")
 
         .def("set_params", &RSMusicGenerator::set_params,
              py::arg("seed")               = -1,
@@ -850,10 +849,10 @@ PYBIND11_MODULE(rapidspeech, m) {
              "interleaved buffer. peak_norm > 0 rescales the peak to that level.")
 
         .def("get_sample_rate", &RSMusicGenerator::get_sample_rate,
-             "Return the sample rate of the generated audio (48000 for YuE2).")
+             "Return the sample rate of the generated audio (48000 for YuE2 and ACE Music).")
 
         .def("get_channels", &RSMusicGenerator::get_channels,
-             "Return the channel count of the generated audio (2 for YuE2).")
+             "Return the channel count of the generated audio (2 for YuE2 and ACE Music).")
 
         .def("get_model_meta", &RSMusicGenerator::get_model_meta,
              "Return a dict with arch_name, audio_sample_rate, audio_channels, "

@@ -1,7 +1,8 @@
 # rs-server — OpenAI-compatible HTTP API + MCP
 
-A single native C++ server that exposes RapidSpeech.cpp's ASR and TTS pipelines
-over three protocols:
+A single native C++ server for speech recognition, speech synthesis and music generation.
+
+- **[RapidSpeech Studio](#rapidspeech-studio)** combines music creation, speech synthesis and transcription at `/studio`.
 
 - **OpenAI-compatible HTTP API** — drop-in for OpenAI audio clients:
   - `POST /v1/audio/transcriptions` — audio (WAV) → text (ASR)
@@ -29,6 +30,112 @@ JSON. No Python, no external services.
 cmake -B build && cmake --build build --target rs-server -j
 # → build/rs-server
 ```
+
+## RapidSpeech Studio
+
+The HTML, CSS and JavaScript are embedded at build time. Open
+[Studio](http://127.0.0.1:8080/studio) after starting the server.
+
+```sh
+./build/rs-server --port 8080 \
+    --asr-model models/ASR/sense-voice-small-q4_k.gguf \
+    --asr-stream-model models/ASR/xasr-q8_0.gguf \
+    --ttm-model models/ace-music-v1-flash-q4_k_m.gguf \
+    --ttm-model models/ace-music-v1-flash-q8_0.gguf \
+    --tts-model models/kokoro-v1_1-zh-q8_0.gguf \
+    --tts-voice models/kokoro_voices/kokoro-voice-zf_001.gguf \
+    --studio-dir ./build/studio-library
+```
+
+Repeat `--ttm-model` with distinct filenames to select between ACE Music and
+YuE2 checkpoints. The first file is the default. Only one music context is
+loaded at a time. For OmniVoice, set `--tts-model` to its GGUF and omit
+`--tts-voice`. Use `--studio` for recognition or synthesis without music. Either `--studio-dir`
+or `--ttm-model` also enables it.
+
+Finished work is stored as PCM16 WAV and JSON including prompts, optional
+reference transcript, model name, seed, timing and waveform peaks. By default
+the library is in `$RAPIDSPEECH_HOME/studio` or `~/.cache/rapidspeech/studio`.
+Choose a dedicated directory outside any static web root. Each server uses
+one shared library and has no per-user authentication. Keep the default
+loopback binding for personal work. Favorites and theme are browser-local.
+
+```sh
+curl http://127.0.0.1:8080/api/ttm/generate -H 'Content-Type: application/json' \
+    -d '{"style":"Jazz piano trio","lyrics":"","max_tokens":250,"ode_steps":16,"seed":42}'
+curl http://127.0.0.1:8080/api/tts/generate -H 'Content-Type: application/json' \
+    -d '{"input":"欢迎来到声音工作台。","language":"Chinese","seed":42}'
+```
+
+Both routes return HTTP 202 with a job `id`. Each accepts optional
+`title`, `model` (from `GET /api/studio/models`) and `normalize` (default true,
+peak 0.95). For ACE, 25 music tokens correspond to one second. The duration
+is an upper bound. OmniVoice accepts multipart `params` (JSON with optional
+`ref_text`) and `reference` (1–30 seconds of 24 kHz mono PCM16LE). Reference
+audio stays in memory and must be reselected when reusing those parameters.
+
+| Route | Result |
+| --- | --- |
+| GET /api/studio/library | Active tasks and saved works, newest first |
+| GET /api/studio/jobs/{id} | Status, stage, counters, inputs and result metadata |
+| POST /api/studio/jobs/{id}/cancel | Cancel queued or running work |
+| GET /api/studio/audio/{id} | Finished WAV with byte ranges for seeking |
+
+### Lyrics during playback
+
+Play a song with lyrics to open the synchronized lyrics panel. Select a
+line to seek, use the player’s 词 button to toggle the panel, or expand
+the panel on desktop. The ± controls change the timing in 0.5 second steps.
+The browser remembers the adjustment for each song. Click the offset to reset.
+
+Studio uses existing line timestamps when available. Otherwise, with
+SenseVoice Small loaded, it compares the saved WAV against the supplied
+lyrics via CTC and estimates missing line times. The request
+`GET /api/studio/lyrics/{id}` returns zero-based line indices and onset
+times in seconds. It skips section tags and blank lines. Results are cached
+in memory and the original WAV and metadata stay unchanged. If no usable
+matches are found, Studio estimates line times from duration alone.
+
+### Transcription
+
+The recognition tab has two modes. In live mode, X-ASR returns partial
+text while the microphone is open. Stop to receive the final result, edit
+the transcript, then optionally save the recording and text to the library.
+Live recognition uses the WebSocket port advertised by `/api/studio/models`
+and runs outside the offline queue. The default 320 ms window is the encoder
+chunk size. Latency also depends on model lookahead and device speed.
+A saved live recording has one time interval covering the entire session.
+Choose offline transcription for segmented subtitles.
+
+Use `--asr-stream-model` for a dedicated X-ASR model alongside the offline
+`--asr-model`. Omit the extra flag when the primary ASR model is already
+X-ASR. For a streaming-only Studio, pass `--studio --asr-stream-model PATH`.
+The optional save endpoint `POST /api/studio/live` takes multipart
+`audio` (mono 16 kHz PCM16LE) and `params` (JSON with model, title, text).
+
+In offline mode, record with a microphone, upload a file or
+choose an existing work. Recording requires localhost or HTTPS and microphone
+permission. The browser decodes audio and sends mono PCM to the same server.
+A completed transcript saves its own resampled WAV and JSON. Click a segment
+to listen, export TXT or SRT, or append the transcript to speech text or lyrics.
+Timestamps follow audio chunks split near quiet points, not individual words.
+
+For API clients, use `GET /api/studio/models` to read `asr.rate`. Submit
+`POST /api/asr/transcribe` as multipart with `params` containing JSON
+(e.g. `{"rate":16000,"title":"Interview"}`) and `audio` containing raw
+mono signed PCM16LE at that rate, up to 30 minutes. Use the returned job ID
+to retrieve `text` and `segments` (start and end in seconds) after completion.
+Cancellation takes effect between chunks. The existing synchronous
+`/v1/audio/transcriptions` endpoint still takes a WAV upload.
+
+The Studio runs one job at a time with up to 16 queued. ACE checks for
+cancellation during planning, composition and diffusion. Blocking stages,
+including speech synthesis, finish before cancellation takes effect and
+their output is discarded. Only completed works survive restart.
+Existing `/v1/audio/speech` clients bypass the Studio library.
+
+Run `python3 tests/test_studio.py http://127.0.0.1:8080` with the models
+above and a separate test directory to exercise both paths and cancellation.
 
 ## Run
 

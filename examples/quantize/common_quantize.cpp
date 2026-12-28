@@ -409,16 +409,37 @@ rs_get_qtype_for_tensor(const rs_quantize_options &opts, const std::string &name
     return tensor->type;
   };
 
+    // Flash stores its linear matrices without the usual .weight suffix.
+    // Limit quantization to tower matmuls and embedding lookups. In particular,
+    // convolution taps, loop injection, refiners and the decoder stay native.
+    const bool flash = opts.model_arch == "ace-music-v1-flash";
+    if (flash) {
+        static const std::regex linear(
+            R"((lm|backbone|prompt|lyric)\.layer\.[0-9]+\.(mlp\.(gate|up|down)|attn\.[qkvo]|gdn\.(qkv|z|out)))");
+        if (ggml_n_dims(tensor) != 2) return tensor->type;
+        if (name == "lm.embed" || name == "prompt.embed" || name == "lyric.embed") {
+            cat = tensor_category::TOKEN_EMBD;
+        } else if (!std::regex_match(name, linear)) {
+            return tensor->type;
+        } else if (name.find(".gdn.qkv") != std::string::npos || name.find(".attn.v") != std::string::npos) {
+            cat = tensor_category::ATTENTION_V;
+        } else if (name.find(".mlp.down") != std::string::npos) {
+            cat = tensor_category::FFN_DOWN;
+        } else if (name.find(".gdn.out") != std::string::npos || name.find(".attn.o") != std::string::npos) {
+            cat = tensor_category::ATTENTION_OUTPUT;
+        }
+    }
+
   // --- Per-prefix qtype overrides (highest priority above everything).
   // The caller can force, e.g., all w2v_bert tensors to Q8_0 while the rest
   // of the model follows the ftype strategy.
-  // ONLY applies to quantize-eligible weight tensors (ndim>=2, name ends in
-  // "weight", not a layer-norm) — 1D biases/norms must stay F32 or every
+  // Only matrix weights are eligible, including Flash's named matrices.
+  // 1D biases/norms must stay F32 or every
   // ggml_add(bias) in the graph aborts on Metal.
   {
     const bool weight_like =
         name.size() >= 6 && name.rfind("weight") == name.size() - 6;
-    const bool eligible = weight_like && ggml_n_dims(tensor) >= 2 &&
+    const bool eligible = (flash || weight_like) && ggml_n_dims(tensor) >= 2 &&
                           name.find("_norm.weight") == std::string::npos &&
                           name.find(".norm.weight") == std::string::npos;
     if (eligible) {
@@ -446,7 +467,7 @@ rs_get_qtype_for_tensor(const rs_quantize_options &opts, const std::string &name
   }
 
   // Check if this tensor should be quantized at all
-  bool quantize = name.rfind("weight") == name.size() - 6;
+  bool quantize = flash || name.rfind("weight") == name.size() - 6;
   // Also accept PyTorch LSTM packed weight names: weight_ih_l0, weight_hh_l0,
   // weight_ih_l0_reverse, weight_hh_l0_reverse (and l1, l2, ...).
   if (!quantize) {
@@ -489,6 +510,10 @@ rs_get_qtype_for_tensor(const rs_quantize_options &opts, const std::string &name
   }
 
   auto [layer, n_total] = extract_layer_info(name, opts.model_arch);
+    if (flash && name.find(".layer.") != std::string::npos) {
+        layer = std::stoi(name.substr(name.find(".layer.") + 7));
+        n_total = 24;
+    }
 
   // --- --pure: bypass all mixed-precision bumps; use the ftype's underlying
   // qtype uniformly. Routes through the `default` branch below.
@@ -893,6 +918,7 @@ bool rapid_speech_ggml_quantize(ggml_context *ctx, gguf_context *gguf_input,
 
   int idx = 0;
   std::vector<uint8_t> work;
+  std::vector<uint8_t> input;
 
   struct gguf_context *ctx_out = gguf_init_empty();
 
@@ -989,8 +1015,13 @@ bool rapid_speech_ggml_quantize(ggml_context *ctx, gguf_context *gguf_input,
     }
 
     // read tensor data
-    int num_bytes = ggml_nbytes(tensor);
-    fin.read(reinterpret_cast<char *>(tensor->data), num_bytes);
+    const size_t num_bytes = ggml_nbytes(tensor);
+    if (input.size() < num_bytes) input.resize(num_bytes);
+    if (!fin.read(reinterpret_cast<char *>(input.data()), num_bytes)) {
+        fprintf(stderr, "Failed to read tensor %s\n", name.c_str());
+        gguf_free(ctx_out);
+        return false;
+    }
 
     printf("[%4d/%4d] %48s - [%s], type = %6s, ", ++idx, n_tensors,
            name.c_str(), format_tensor_shape(tensor).c_str(),
@@ -1002,7 +1033,7 @@ bool rapid_speech_ggml_quantize(ggml_context *ctx, gguf_context *gguf_input,
                                   : tensor->type;
     bool quantize = (new_type != tensor->type) && ggml_is_quantized(new_type);
 
-    if (!quantize && new_type == tensor->type) {
+    if (!quantize && new_type == tensor->type && opts.model_arch != "ace-music-v1-flash") {
       // Check if rs_get_qtype_for_tensor indicated a skip due to alignment
       // by returning the original type for a weight tensor that would normally
       // be quantized
@@ -1049,7 +1080,7 @@ bool rapid_speech_ggml_quantize(ggml_context *ctx, gguf_context *gguf_input,
 
     if (!quantize) {
       new_type = tensor->type;
-      new_data = tensor->data;
+      new_data = input.data();
       new_size = ggml_nbytes(tensor);
       printf("size = %8.3f MB\n", ggml_nbytes(tensor) / 1024.0 / 1024.0);
     } else {
@@ -1060,11 +1091,11 @@ bool rapid_speech_ggml_quantize(ggml_context *ctx, gguf_context *gguf_input,
       std::vector<float> f32_reordered;
 
       if (tensor->type == GGML_TYPE_F32) {
-        f32_data = (float *)tensor->data;
+        f32_data = (float *)input.data();
       } else {
         // F16 → F32: need separate buffer since sizes differ
         f32_converted.resize(nelements);
-        auto data_f16 = (const ggml_fp16_t *)tensor->data;
+        auto data_f16 = (const ggml_fp16_t *)input.data();
         for (int64_t j = 0; j < nelements; ++j) {
           f32_converted[j] = ggml_fp16_to_fp32(data_f16[j]);
         }
@@ -1095,9 +1126,8 @@ bool rapid_speech_ggml_quantize(ggml_context *ctx, gguf_context *gguf_input,
       printf("converting to %s .. ", ggml_type_name(new_type));
       fflush(stdout);
 
-      if (work.size() < (size_t)nelements * 4) {
-        work.resize(nelements * 4); // upper bound on size
-      }
+      const size_t out_bytes = nelements / ggml_blck_size(new_type) * ggml_type_size(new_type);
+      if (work.size() < out_bytes) work.resize(out_bytes);
       new_data = work.data();
 
       const int64_t n_per_row =

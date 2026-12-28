@@ -4,7 +4,7 @@ Every check here catches a class of regression the existing
 `python-bindings-test` job (single `import rapidspeech`) cannot:
 
 - `import rapidspeech` succeeds **and** carries a non-empty version string.
-- The three documented classes are exported and callable.
+- The documented classes are exported and callable.
 - Constructors raise (don't crash) on a non-existent model path.
 - The aliases used in older examples (AsrOffline / TtsSynthesizer / Vad)
   still resolve to the same classes.
@@ -28,7 +28,7 @@ def test_import_and_version():
 def test_classes_exported():
     import rapidspeech
 
-    for name in ("asr_offline", "tts_synthesizer", "vad"):
+    for name in ("asr_offline", "tts_synthesizer", "music_generator", "vad"):
         assert hasattr(rapidspeech, name), f"missing {name}"
         assert callable(getattr(rapidspeech, name))
 
@@ -39,11 +39,12 @@ def test_legacy_aliases():
     assert rapidspeech.AsrOffline is rapidspeech.asr_offline
     assert rapidspeech.TtsSynthesizer is rapidspeech.tts_synthesizer
     assert rapidspeech.Vad is rapidspeech.vad
+    assert rapidspeech.MusicGenerator is rapidspeech.music_generator
 
 
 @pytest.mark.parametrize(
     "factory_name",
-    ["asr_offline", "tts_synthesizer", "vad"],
+    ["asr_offline", "tts_synthesizer", "music_generator", "vad"],
 )
 def test_bogus_path_raises(factory_name: str, tmp_path):
     """Loading a path that doesn't exist must raise — not abort."""

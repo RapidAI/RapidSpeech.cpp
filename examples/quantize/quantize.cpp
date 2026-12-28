@@ -53,7 +53,7 @@ static bool rs_model_quantize(const std::string &fname_inp,
 
   struct ggml_context *ctx = NULL;
   struct gguf_init_params gguf_params = {
-      /*.no_alloc = */ false,
+      /*.no_alloc = */ true, // Tensor data is read one tensor at a time.
       /*.ctx      = */ &ctx,
   };
 

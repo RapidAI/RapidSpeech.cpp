@@ -24,7 +24,7 @@ const RS_TASK = Object.freeze({
   TTS_OFFLINE: 2,
   TTS_ONLINE:  3,
   E2E_SPEECH_LLM: 4,
-  T2M:         5,   // text-to-music (YuE2) — requires a build with RS_WASM_T2M=ON
+  T2M:         5,   // text-to-music (YuE2 or ACE Music) — requires a build with RS_WASM_T2M=ON
 });
 
 class RapidSpeechWASM {
@@ -65,7 +65,7 @@ class RapidSpeechWASM {
     this._setTtsParams  = module.cwrap('rs_wasm_set_tts_params',         'number', ['string','string','number']);
     this._setTtsSteps   = module.cwrap('rs_wasm_set_tts_diffusion_steps','number', ['number']);
 
-    // ── text-to-music (YuE2) ──
+    // ── text-to-music (YuE2 or ACE Music) ──
     this._pushMusicInput = module.cwrap('rs_wasm_push_music_input', 'number', ['string', 'string']);
     this._setMusicParams = module.cwrap('rs_wasm_set_music_params', 'number',
                                         ['number','number','number','number','number','number','number']);
@@ -123,6 +123,12 @@ class RapidSpeechWASM {
 
     this._mod.FS.writeFile(fileName, buffer);
 
+    return this.initMounted(fileName, taskType, nThreads);
+  }
+
+  // The mount must remain alive until free(): Flash reads its towers in stages.
+  async initMounted(fileName, taskType, nThreads = 2) {
+    this._ready = false;
     const ret = await this._initEx(fileName, taskType, nThreads);
     if (ret !== 0) throw new Error('rs_wasm_init_ex failed with code ' + ret);
 
@@ -140,9 +146,8 @@ class RapidSpeechWASM {
   }
 
   /**
-   * Load a YuE2 text-to-music model. Requires a WASM build configured with
-   * -DRS_WASM_T2M=ON; note that wasm32's 4 GB heap ceiling is well below
-   * YuE2's ~7 GB f16 checkpoint, so this path is meant for small test GGUFs.
+   * Load a small music GGUF with -DRS_WASM_T2M=ON. For multi-GB Flash
+   * Q4 models mount NODEFS or WORKERFS and call initMounted(path, RS_TASK.T2M).
    */
   initMusic(modelUrl, nThreads = 2, onProgress = null) {
     return this.init(modelUrl, RS_TASK.T2M, nThreads, onProgress);
@@ -255,7 +260,7 @@ class RapidSpeechWASM {
       if (ret < 0) throw new Error('TTS inference error');
       const n = this._getAudioLen();
       if (n > 0) {
-        const ptr = this._getAudioPtr();
+        const ptr = this._getAudioPtr() >>> 0;
         const view = this._mod.HEAPF32.subarray(ptr / 4, ptr / 4 + n);
         const chunk = new Float32Array(n);
         chunk.set(view); // copy out of WASM heap before the next process()
@@ -286,7 +291,7 @@ class RapidSpeechWASM {
       if (ret < 0) throw new Error('TTS inference error');
       const n = this._getAudioLen();
       if (n > 0) {
-        const ptr = this._getAudioPtr();
+        const ptr = this._getAudioPtr() >>> 0;
         const view = this._mod.HEAPF32.subarray(ptr / 4, ptr / 4 + n);
         const chunk = new Float32Array(n);
         chunk.set(view);
@@ -309,7 +314,7 @@ class RapidSpeechWASM {
                                 repetitionPenalty, maxTokens | 0, odeSteps | 0);
   }
 
-  /** Channels of the generated audio (2 for YuE2, 1 otherwise). */
+  /** Channels of the generated audio (2 for YuE2 and Flash). */
   getAudioChannels() { return this._ready ? this._getAudioChannels() : 1; }
 
   /**
@@ -321,16 +326,18 @@ class RapidSpeechWASM {
   async generateMusic(style, lyrics = '') {
     if (!this._ready) throw new Error('Not initialized');
     if (this._pushMusicInput(String(style), String(lyrics)) !== 0) {
-      throw new Error('rs_wasm_push_music_input failed (not a YuE2 model?)');
+      throw new Error('rs_wasm_push_music_input failed');
     }
     const ret = await this._generateMusic();
     if (ret !== 0) throw new Error('music generation failed');
     const n = this._getAudioLen();
-    const ptr = this._getAudioPtr();
+    const ptr = this._getAudioPtr() >>> 0;
     // Copy out of the WASM heap before anything else reuses the buffer.
-    const out = new Float32Array(n);
-    out.set(this._mod.HEAPF32.subarray(ptr / 4, ptr / 4 + n));
-    return out;
+    const heap = this._mod.HEAPF32;
+    if (!ptr || n <= 0 || ptr % 4 || ptr / 4 + n > heap.length) {
+      throw new Error(`Invalid WASM PCM range (offset ${ptr}, samples ${n}, heap ${heap.byteLength})`);
+    }
+    return heap.slice(ptr / 4, ptr / 4 + n);
   }
 
   // ── Generic ───────────────────────────────────────────────

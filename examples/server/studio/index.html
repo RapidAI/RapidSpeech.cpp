@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>RapidSpeech Studio · 音频工作台</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/studio/studio.css">
+    <script defer src="/studio/studio.js"></script>
+</head>
+<body>
+<header>
+    <h1><svg viewBox="0 0 36 36" class="logo" aria-hidden="true"><path d="M3 16v5m6-11v16m6-22v28m6-20v12m6-16v20m6-13v6"/></svg>RapidSpeech <span>Studio</span></h1>
+    <div class="spacer"></div>
+    <small id="server">连接中…</small>
+    <button id="theme" title="切换明暗主题" data-icon="sun"></button>
+</header>
+<nav id="mobile"><button data-pane="edit">创作</button><button data-pane="library">作品库</button><button data-pane="detail">详情</button></nav>
+<main>
+    <form id="edit" class="panel">
+        <div class="tabs">
+            <button type="button" data-mode="ttm" data-icon="note">音乐创作</button>
+            <button type="button" data-mode="tts" data-icon="mic">语音合成</button>
+            <button type="button" data-mode="asr" data-icon="transcript">语音识别</button>
+        </div>
+        <section class="scroll fields">
+            <p id="warning" hidden></p>
+            <div class="tabs asr-tabs" id="asrModes" hidden>
+                <button type="button" id="offlineMode" class="active">非流式转录</button>
+                <button type="button" id="streamMode">流式识别</button>
+            </div>
+            <label>模型<select id="model"></select></label>
+            <label>作品名称<input id="title" maxlength="60" placeholder="选填，留空将自动命名"></label>
+            <div id="music" class="fields">
+                <div class="line">
+                    <label for="style">音乐描述</label>
+                    <button type="button" class="link" data-icon="grid" id="templates">风格模板</button>
+                </div>
+                <textarea id="style" rows="4" maxlength="2000" placeholder="描述风格、乐器和氛围，例如温暖的民谣，木吉他与轻柔女声"></textarea>
+                <div class="line">
+                    <label for="lyrics">歌词</label>
+                    <label class="switch">纯音乐<input type="checkbox" id="instrumental"></label>
+                </div>
+                <div id="words">
+                    <textarea id="lyrics" maxlength="4000" rows="7" placeholder="写下歌词，或留空生成纯音乐"></textarea>
+                    <div class="tags">
+                        <button type="button" data-tag="Verse">＋ 主歌</button>
+                        <button type="button" data-tag="Chorus">＋ 副歌</button>
+                        <button type="button" data-tag="Bridge">＋ 桥段</button>
+                    </div>
+                </div>
+                <label class="line"><span id="limit">时长上限（秒）</span><input id="length" type="number" min="1" max="600" value="30" required></label>
+            </div>
+            <div id="speech" class="fields" hidden>
+                <label>朗读文本<textarea id="input" maxlength="2000" rows="7" placeholder="输入想要朗读的内容"></textarea></label>
+                <label>语言<select id="language"></select></label>
+                <label id="voiceField">音色描述<input id="voice" value="female, young adult" maxlength="200"></label>
+                <label id="packField">预设音色<input readonly id="pack"></label>
+                <div id="referenceField">
+                    <label>参考音频 · 1–30 秒<input type="file" accept="audio/*" id="ref"></label>
+                    <label>参考音频文本<textarea id="refText" rows="2" maxlength="1000" placeholder="选填，填写参考音频中的内容"></textarea></label>
+                    <small>仅使用已获授权的声音。参考音频不会写入作品库。</small>
+                </div>
+            </div>
+            <div id="live" class="fields" hidden>
+                <label>识别窗口<select id="chunk">
+                    <option value="16">160 ms</option>
+                    <option value="32" selected>320 ms</option>
+                    <option value="48">480 ms</option>
+                    <option value="96">960 ms</option>
+                </select></label>
+                <div class="line"><label for="liveText">实时文字</label><small id="liveState" role="status">等待开始</small></div>
+                <textarea id="liveText" rows="8" placeholder="点击下方开始识别，边说边显示文字。结束后可校对并保存。" readonly></textarea>
+                <div class="line">
+                    <button type="button" id="copyLive" class="link" disabled>复制文字</button>
+                    <button type="button" id="saveLive" class="link" data-icon="download" disabled>保存到作品库</button>
+                </div>
+                <small>麦克风音频实时发送到本机识别，最长 30 分钟。保存后可回听录音、用于语音合成或填写歌词。</small>
+            </div>
+            <div id="recognition" class="fields" hidden>
+                <label for="source">转录音频</label>
+                <select id="source"><option value="">上传文件或录音</option></select>
+                <div id="localAudio" class="fields">
+                    <button id="pickAudio" type="button" data-icon="upload">选择音频文件</button>
+                    <input id="audioFile" hidden type="file" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg,.webm">
+                    <button id="record" type="button" data-icon="mic">开始录音</button>
+                </div>
+                <small id="audioInfo" role="status"></small>
+                <audio id="preview" controls hidden></audio>
+                <small>支持浏览器可解码的音频，最长 30 分钟。开始转录后，工作台会在本机保存单声道音频和转录文本。</small>
+            </div>
+            <details>
+                <summary><span data-icon="sliders">高级参数</span></summary>
+                <div class="line"><label for="seed">随机种子</label><input id="seed" type="number" min="0" max="2147483647" value="42" required><button id="dice" type="button" title="随机种子" data-icon="dice"></button></div>
+                <label class="line" id="stepsField">采样步数<input id="steps" type="number" min="1" max="128" value="16" required></label>
+                <label class="switch line">峰值归一化至 95%<input type="checkbox" id="normalize" checked></label>
+                <button id="import" class="link" type="button" data-icon="upload">导入参数 JSON</button>
+                <input type="file" accept=".json" hidden id="json">
+            </details>
+        </section>
+        <div class="actions"><button class="primary" id="generate" disabled>生成音乐</button></div>
+    </form>
+    <section id="library" class="panel">
+        <div class="line heading"><h2>作品库 <small id="count"></small></h2>
+            <button id="sort" title="切换排序" data-icon="sort">最新优先</button>
+        </div>
+        <div class="search" data-icon="search"><input type="search" id="search" placeholder="搜索作品、描述或歌词" aria-label="搜索作品"></div>
+        <div class="filters">
+            <button class="active" data-filter="all">全部</button><button data-filter="ttm">音乐</button>
+            <button data-filter="tts">语音</button><button data-filter="asr">转录</button><button data-filter="liked" data-icon="heart">收藏</button>
+        </div>
+        <div class="scroll" id="list"></div>
+    </section>
+    <section id="detail" class="panel">
+        <div class="line heading">
+            <h2>作品详情</h2>
+            <button id="showLyrics" class="link" data-icon="lyrics" hidden>歌词</button>
+            <button data-icon="heart" id="favorite" title="收藏作品"></button>
+        </div>
+        <div id="inspector" class="scroll"></div>
+    </section>
+    <section id="lyricView" class="panel" hidden aria-label="正在播放的歌词">
+        <div class="line heading">
+            <button id="backDetails" data-icon="back">作品详情</button>
+            <button id="expandLyrics" title="展开歌词" data-icon="expand"></button>
+        </div>
+        <div class="songInfo">
+            <div id="songArt"></div>
+            <div><h3 id="songName"></h3><small id="songModel"></small></div>
+        </div>
+        <div class="lyricBody">
+            <div id="lyricScroll" aria-label="点击歌词跳转"></div>
+            <button id="followLyrics" class="link" hidden>回到当前行</button>
+        </div>
+        <div class="lyricTools">
+            <small id="syncStatus"></small>
+            <button id="earlier" title="歌词提前 0.5 秒">−</button>
+            <button id="offset" title="恢复默认时间">0.0 s</button>
+            <button id="later" title="歌词延后 0.5 秒">＋</button>
+        </div>
+    </section>
+</main>
+<footer>
+    <button id="now" title="查看播放详情"><span id="thumb"></span><span id="track"></span></button>
+    <button id="lyricToggle" title="显示歌词" aria-pressed="false" hidden>词</button>
+    <div class="transport">
+        <button id="prev" data-icon="prev" title="上一首"></button>
+        <button id="play" data-icon="play" title="播放"></button>
+        <button id="next" data-icon="next" title="下一首"></button>
+    </div>
+    <div id="timeline">
+        <time id="current">00:00</time>
+        <div class="wave"><canvas id="wave"></canvas><input id="seek" aria-label="播放进度" type="range" min="0" max="1000" value="0"></div>
+        <time id="duration">00:00</time>
+    </div>
+    <div class="volume">
+        <button id="loop" data-icon="loop" title="单曲循环"></button>
+        <button id="mute" data-icon="volume" title="静音"></button>
+        <input type="range" id="volume" aria-label="音量" min="0" max="1" step=".01" value=".8">
+    </div>
+    <audio id="player" preload="metadata"></audio>
+</footer>
+<dialog id="picker">
+    <div class="line"><h2>风格模板</h2><button id="close" title="关闭" data-icon="close"></button></div>
+    <p>选择模板填入音乐描述，保留现有歌词。</p>
+    <div id="presets"></div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

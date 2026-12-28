@@ -28,6 +28,8 @@
 #include "rs_json.h"
 #include "rs_ws.h"
 #include "rs_jev_server.h"
+#include "rs_studio.h"
+#include "rs_lyric_alignment.h"
 
 #include "core/rs_context.h"
 #include "frontend/audio_processor.h"
@@ -119,9 +121,9 @@ static const char *kServerName = "rapidspeech-server";
 
 // ── audio helpers ───────────────────────────────────────────────────────
 
-// Encode float [-1,1] mono PCM as a 16-bit WAV into a byte string.
-static std::string wav_encode(const std::vector<float> &pcm, int sample_rate) {
-    const int channels = 1, bits = 16;
+// Encode float [-1,1] interleaved PCM as a 16-bit WAV into a byte string.
+static std::string wav_encode(const std::vector<float> &pcm, int sample_rate, int channels = 1) {
+    const int bits = 16;
     const uint32_t data_size = (uint32_t)(pcm.size() * (bits / 8));
     const uint32_t byte_rate = (uint32_t)sample_rate * channels * (bits / 8);
     const uint16_t block_align = channels * (bits / 8);
@@ -197,7 +199,13 @@ struct Engine {
     ~Engine() { unload(); }
 };
 
-static Engine g_asr, g_tts;
+static Engine g_asr, g_tts, g_stream_asr;
+static std::string g_stream_asr_path;
+
+static Engine &stream_engine()
+{
+    return g_stream_asr_path.empty() ? g_asr : g_stream_asr;
+}
 static bool g_have_asr = false, g_have_tts = false;
 static std::string g_asr_model_path;
 static std::string g_current_asr_model_spec;
@@ -2166,7 +2174,8 @@ static bool do_transcribe_vad(const std::string &audio_bytes,
 static bool do_synthesize(const std::string &text, const std::string &instruct,
                           const std::string &language, int seed, int steps,
                           std::vector<float> &pcm, std::string &err,
-                          float duration_factor = 1.0f) {
+                          float duration_factor = 1.0f, const std::string &reference = {},
+                          const std::string &ref_text = {}) {
     if (!g_have_tts) { err = "no TTS model loaded"; return false; }
 
     if (g_voxcpm2_batch) {
@@ -2192,8 +2201,19 @@ static bool do_synthesize(const std::string &text, const std::string &instruct,
     rs_reset(g_tts.ctx);
     rs_set_tts_params(g_tts.ctx, instruct.c_str(), language.c_str(), seed);
     if (steps > 0) rs_set_tts_diffusion_steps(g_tts.ctx, steps);
-    if (duration_factor != 1.0f) {
-        rs_set_duration_factor(g_tts.ctx, duration_factor);
+    if (duration_factor != 1.0f) rs_set_duration_factor(g_tts.ctx, duration_factor);
+    if (!reference.empty()) {
+        std::vector<float> samples(reference.size() / 2);
+        for (size_t i = 0; i < samples.size(); ++i) {
+            auto lo = static_cast<unsigned char>(reference[2 * i]);
+            auto hi = static_cast<unsigned char>(reference[2 * i + 1]);
+            samples[i] = static_cast<int16_t>(lo | (hi << 8)) / 32768.0f;
+        }
+        if (rs_push_reference_audio(g_tts.ctx, samples.data(), int(samples.size()), 24000) != 0 ||
+            (!ref_text.empty() && rs_push_reference_text(g_tts.ctx, ref_text.c_str()) != RS_OK)) {
+            err = "Could not encode the reference voice";
+            return false;
+        }
     }
     if (rs_push_text(g_tts.ctx, text.c_str()) != RS_OK) {
         err = "rs_push_text failed";
@@ -2208,6 +2228,102 @@ static bool do_synthesize(const std::string &text, const std::string &instruct,
     }
     if (ret < 0) { err = rs_get_last_error().message; return false; }
     return true;
+}
+
+static studio::Json studio_lyrics(const fs::path &path, const std::string &lyrics)
+{
+    std::lock_guard<std::mutex> guard(g_model_switch_mu);
+    if (!g_have_asr || g_asr.arch != "SenseVoiceSmall") return rsjson::Value::array();
+    std::vector<float> pcm;
+    constexpr int rate = 16000;
+    if (!load_wav_file_resampled(path.string().c_str(), pcm, rate) || pcm.size() > 600 * rate)
+        return rsjson::Value::array();
+    std::unique_ptr<studio::LyricAlignment> alignment;
+    constexpr size_t window = 24 * rate;
+    for (size_t start = 0; start < pcm.size(); start += window) {
+        auto count = std::min(window, pcm.size() - start);
+        std::vector<float> chunk(pcm.begin() + start, pcm.begin() + start + count);
+        if (chunk.size() < rate) chunk.resize(rate);
+        std::vector<float> features;
+        std::string err;
+        if (!compute_asr_features(chunk, features, err)) return rsjson::Value::array();
+        std::lock_guard<std::mutex> lock(g_asr.mu);
+        auto *ctx = g_asr.ctx;
+        auto *model = ctx ? dynamic_cast<SenseVoiceModel *>(ctx->model.get()) : nullptr;
+        if (!model) return rsjson::Value::array();
+        if (!alignment) alignment = std::make_unique<studio::LyricAlignment>(lyrics, *model);
+        if (!alignment->supported()) return rsjson::Value::array();
+        auto state = model->CreateState();
+        model->SetKWSMode(*state, true);
+        ggml_backend_sched_reset(ctx->sched);
+        if (!model->Encode(features, *state, ctx->sched)) return rsjson::Value::array();
+        ggml_backend_sched_reset(ctx->sched);
+        if (!model->Decode(*state, ctx->sched)) return rsjson::Value::array();
+        int frames = 0, vocab = 0;
+        const float *probs = model->GetCTCLogits(*state, &frames, &vocab);
+        if (!probs) return rsjson::Value::array();
+        alignment->append(probs, frames, vocab, double(start) / rate, double(count) / rate);
+    }
+    return alignment ? alignment->result() : rsjson::Value::array();
+}
+
+static studio::Json studio_asr()
+{
+    std::lock_guard<std::mutex> lock(g_model_switch_mu);
+    studio::Json model;
+    if (g_have_asr) {
+        model["arch"] = g_asr.arch;
+        model["name"] = fs::u8path(g_current_asr_model_spec).filename().u8string();
+        model["rate"] = g_asr.sample_rate;
+    }
+    return model;
+}
+
+static std::string studio_transcribe(const studio::Json &params, studio::Audio &audio, int start, int count)
+{
+    std::lock_guard<std::mutex> lock(g_model_switch_mu);
+    if (!g_have_asr || audio.rate != g_asr.sample_rate || params["arch"].as_string() != g_asr.arch ||
+        params["model"].as_string() != fs::u8path(g_current_asr_model_spec).filename().u8string())
+        throw std::runtime_error("ASR model changed. Refresh Studio.");
+    {
+        std::lock_guard<std::mutex> engine_lock(g_asr.mu);
+        audio.backend = rs_get_backend_name(g_asr.ctx);
+    }
+    std::string text, error;
+    if (!transcribe_pcm_server(audio.pcm.data() + start, count, g_asr_cfg, text, error))
+        throw std::runtime_error(error);
+    return text;
+}
+
+static studio::Json studio_voice()
+{
+    std::lock_guard<std::mutex> lock(g_model_switch_mu);
+    studio::Json voice;
+    if (g_have_tts) {
+        voice["arch"] = g_tts.arch;
+        voice["name"] = fs::u8path(g_current_tts_model_spec).filename().u8string();
+        voice["backend"] = rs_get_backend_name(g_tts.ctx);
+        if (g_tts.arch == "kokoro") {
+            if (auto path = std::getenv("RS_KOKORO_VOICE_PATH"))
+                voice["pack"] = fs::u8path(path).stem().u8string();
+        }
+    }
+    return voice;
+}
+
+static void studio_speech(const studio::Json &p, const std::string &reference, studio::Audio &audio)
+{
+    std::lock_guard<std::mutex> lock(g_model_switch_mu);
+    if (!g_have_tts || p["model"].as_string() != fs::u8path(g_current_tts_model_spec).filename().u8string() ||
+        p["arch"].as_string() != g_tts.arch)
+        throw std::runtime_error("TTS model changed while queued");
+    audio.rate = g_tts.sample_rate;
+    audio.backend = rs_get_backend_name(g_tts.ctx);
+    std::string error;
+    if (!do_synthesize(p["input"].as_string(), p["voice"].as_string(), p["language"].as_string(),
+                       p["seed"].as_int(), p["n_steps"].as_int(), audio.pcm, error, 1.0f,
+                       reference, p["ref_text"].as_string()))
+        throw std::runtime_error(error);
 }
 
 // ── OpenAI HTTP handlers ────────────────────────────────────────────────
@@ -3534,10 +3650,10 @@ static bool ws_tts_stream_hybrid_impl(rsws::Conn &c, const std::string &text,
 // (1) Pure streaming ASR (X-ASR). Client streams PCM; server emits partials as
 // tokens update and a final on {"type":"eos"} / close.
 static void ws_asr_stream(rsws::Conn &c) {
-    if (!g_have_asr) { ws_msg(c, "error", "error", "no ASR model loaded"); return; }
+    auto &engine = stream_engine();
     {
-        std::lock_guard<std::mutex> lk(g_asr.mu);
-        auto *xasr = g_asr.ctx ? dynamic_cast<XASRModel *>(g_asr.ctx->model.get()) : nullptr;
+        std::lock_guard<std::mutex> lk(engine.mu);
+        auto *xasr = engine.ctx ? dynamic_cast<XASRModel *>(engine.ctx->model.get()) : nullptr;
         if (!xasr) {
             ws_msg(c, "error", "error", "model does not support streaming (need X-ASR)");
             return;
@@ -3561,14 +3677,14 @@ static void ws_asr_stream(rsws::Conn &c) {
             bool changed = false;
             std::string partial;
             {
-                std::lock_guard<std::mutex> lk(g_asr.mu);
-                auto *xasr = g_asr.ctx ? dynamic_cast<XASRModel *>(g_asr.ctx->model.get()) : nullptr;
+                std::lock_guard<std::mutex> lk(engine.mu);
+                auto *xasr = engine.ctx ? dynamic_cast<XASRModel *>(engine.ctx->model.get()) : nullptr;
                 if (xasr) {
                     const size_t before = stream_state->tokens.size();
                     xasr->SetChunkLen(chunk_len);
                     ok = xasr->EncodeStreamingChunk(pcm.data(), pcm.size(),
                                                     *stream_state,
-                                                    g_asr.ctx->sched);
+                                                    engine.ctx->sched);
                     changed = ok && stream_state->tokens.size() != before;
                     if (changed) partial = xasr->GetTranscription(*stream_state);
                 }
@@ -3587,11 +3703,11 @@ static void ws_asr_stream(rsws::Conn &c) {
     bool ok = false;
     std::string final_text;
     {
-        std::lock_guard<std::mutex> lk(g_asr.mu);
-        auto *xasr = g_asr.ctx ? dynamic_cast<XASRModel *>(g_asr.ctx->model.get()) : nullptr;
+        std::lock_guard<std::mutex> lk(engine.mu);
+        auto *xasr = engine.ctx ? dynamic_cast<XASRModel *>(engine.ctx->model.get()) : nullptr;
         if (xasr) {
             xasr->SetChunkLen(chunk_len);
-            ok = xasr->FinishStream(*stream_state, g_asr.ctx->sched);
+            ok = xasr->FinishStream(*stream_state, engine.ctx->sched);
             if (ok) final_text = xasr->GetTranscription(*stream_state);
         }
     }
@@ -3960,6 +4076,11 @@ static void usage(const char *argv0) {
         "RapidSpeech server — OpenAI-compatible HTTP API + MCP\n"
         "Usage: %s [--asr-model asr.gguf] [--tts-model tts.gguf] [options]\n"
         "  --asr-model PATH   ASR GGUF (enables /v1/audio/transcriptions + transcribe tool)\n"
+        "  --asr-stream-model PATH  Dedicated X-ASR GGUF for live recognition alongside --asr-model\n"
+        "  --ttm-model PATH   Music GGUF for /studio (repeat for multiple variants)\n"
+        "  --studio           Enable /studio for ASR, TTS or runtime-loaded models\n"
+        "  --studio-dir PATH  Enable /studio and save WAV + JSON in PATH\n"
+        "  --tts-voice PATH   Kokoro or CosyVoice3 voice pack GGUF\n"
         "  --tts-model PATH   TTS GGUF (enables /v1/audio/speech + synthesize tool)\n"
         "  --vad-model PATH   VAD GGUF (enables VAD segmented ASR and /asr/vad)\n"
         "  --vad-workers N    Independent /asr/vad WebSocket VAD workers (default 1)\n"
@@ -4059,6 +4180,9 @@ int main(int argc_raw, char **argv_raw) {
 #endif
     }
 
+    std::vector<std::string> music_models;
+    std::string studio_dir;
+    bool enable_studio = false;
     std::string asr_model, tts_model, vad_model, jev_model, host = "127.0.0.1", web_dir;
     int port = 8080, ws_port = -1, threads = 4;
     int jev_frontend_workers = 0, jev_cuda_workers = 1, http_threads = 0;
@@ -4079,6 +4203,15 @@ int main(int argc_raw, char **argv_raw) {
         };
         if (a == "--asr-model") asr_model = next("--asr-model");
         else if (a == "--tts-model") tts_model = next("--tts-model");
+        else if (a == "--asr-stream-model") g_stream_asr_path = next("--asr-stream-model");
+        else if (a == "--ttm-model") music_models.emplace_back(next("--ttm-model"));
+        else if (a == "--studio") enable_studio = true;
+        else if (a == "--studio-dir") studio_dir = next("--studio-dir");
+        else if (a == "--tts-voice") {
+            std::string path = next("--tts-voice");
+            set_process_env("RS_KOKORO_VOICE_PATH", path);
+            set_process_env("RS_CV3_VOICE_PATH", path);
+        }
         else if (a == "--jev-model") jev_model = next("--jev-model");
         else if (a == "--jev-frontend-workers") {
             jev_frontend_workers = std::max(1, atoi(next("--jev-frontend-workers")));
@@ -4197,7 +4330,7 @@ int main(int argc_raw, char **argv_raw) {
     g_asr_model_path = asr_model;
     g_model_threads = threads;
     g_model_gpu = gpu;
-    if (asr_model.empty() && tts_model.empty() && jev_model.empty()) {
+    if (asr_model.empty() && g_stream_asr_path.empty() && tts_model.empty() && music_models.empty() && jev_model.empty()) {
         fprintf(stderr, "[server] warning: no model given; inference will return "
                         "errors. Pass --asr-model / --tts-model.\n");
     }
@@ -4214,6 +4347,12 @@ int main(int argc_raw, char **argv_raw) {
         if (!rpc_out) rpc_out = stderr;
     }
 
+    if (!g_stream_asr_path.empty()) {
+        if (!g_stream_asr.load(g_stream_asr_path, threads, gpu) || g_stream_asr.arch != "x-asr") {
+            fprintf(stderr, "[server] --asr-stream-model requires an X-ASR model\n");
+            return 1;
+        }
+    }
     if (!asr_model.empty()) {
         fprintf(stderr, "[server] loading ASR: %s\n", asr_model.c_str());
         if (!g_asr.load(asr_model, threads, gpu)) {
@@ -4390,6 +4529,7 @@ int main(int argc_raw, char **argv_raw) {
         return run_mcp_stdio(rpc_out);
     }
 
+    std::unique_ptr<studio::StudioServer> audio_studio;
     std::unique_ptr<JevServer> jev;
     httplib::Server srv;
     if (http_threads > 0) {
@@ -4410,9 +4550,53 @@ int main(int argc_raw, char **argv_raw) {
             return 1;
         }
     }
+    if (enable_studio || !music_models.empty() || !studio_dir.empty()) {
+        try {
+            auto root = studio_dir.empty() ? rapidspeech_cache_home() / "studio" : expand_user_path(studio_dir);
+            audio_studio = std::make_unique<studio::StudioServer>(
+                root, music_models, threads, gpu, studio_voice, studio_speech, studio_asr, studio_transcribe, wav_encode);
+            audio_studio->register_http(srv, studio_lyrics, [ws_port] {
+                std::lock_guard<std::mutex> lock(g_model_switch_mu);
+                studio::Json model;
+                auto &engine = stream_engine();
+                std::lock_guard<std::mutex> engine_lock(engine.mu);
+                if (engine.ctx && engine.arch == "x-asr") {
+                    const auto &path = g_stream_asr_path.empty() ? g_current_asr_model_spec : g_stream_asr_path;
+                    model["name"] = fs::u8path(path).filename().u8string();
+                    model["arch"] = engine.arch;
+                    model["rate"] = engine.sample_rate;
+                    model["ws_port"] = ws_port;
+                }
+                return model;
+            });
+            fprintf(stderr, "[server] Studio http://%s:%d/studio  library=%s\n",
+                    host.c_str(), port, root.string().c_str());
+        } catch (const std::exception &error) {
+            fprintf(stderr, "[server] Studio startup failed: %s\n", error.what());
+            return 1;
+        }
+    }
+    // The studio library can include personal recordings. Keep it same-origin.
+    auto studio_api = [](const std::string &path) {
+        return path.rfind("/api/studio/", 0) == 0 || path == "/api/asr/transcribe" || path == "/api/tts/generate" || path == "/api/ttm/generate";
+    };
+    srv.set_pre_routing_handler([studio_api](const auto &req, auto &res) {
+        const auto origin = req.get_header_value("Origin");
+        const auto host_header = req.get_header_value("Host");
+        if (studio_api(req.path) && !origin.empty() && origin != "http://" + host_header &&
+            origin != "https://" + host_header) {
+            send_error(res, 403, "Studio requests must be same-origin");
+            return httplib::Server::HandlerResponse::Handled;
+        }
+        return httplib::Server::HandlerResponse::Unhandled;
+    });
     // CORS: allow the web UI (or any browser client) to call the API, including
     // when opened from file://. Also answer preflight OPTIONS for every path.
-    srv.set_post_routing_handler([](const httplib::Request &, httplib::Response &res) {
+    srv.set_post_routing_handler([studio_api](const httplib::Request &req, httplib::Response &res) {
+        if (studio_api(req.path)) {
+            res.set_header("Cross-Origin-Resource-Policy", "same-origin");
+            return;
+        }
         res.set_header("Access-Control-Allow-Origin", "*");
         res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
         res.set_header("Access-Control-Allow-Headers", "Content-Type, Authorization");

@@ -6,6 +6,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -189,7 +190,7 @@ public:
    */
   int GetAudioOutput(float **out_data);
 
-  // --- Music generation (YuE2) ---
+  // --- Music generation (YuE2 or ACE Music) ---
 
   /**
    * Music generation parameters. A negative `seed` keeps the model's current
@@ -203,15 +204,22 @@ public:
     float repetition_penalty = 1.2f;
     int max_tokens = 9000;
     int ode_steps = 32;
+    // Optional, synchronous checkpoints for the Studio worker.
+    std::function<void(const char *, int, int)> progress;
+
   };
 
   /**
    * Set music generation parameters, applied by the next GenerateMusic().
    */
   void SetMusicParams(const MusicParams &params);
+    void set_music_progress(const std::function<void(const char *, int, int)> &callback)
+    {
+        music_params_.progress = callback;
+    }
 
   /**
-   * Push style + lyrics for music generation (YuE2 only), bypassing the
+   * Push style + lyrics for music generation (YuE2 or ACE Music), bypassing the
    * "style: ... | lyrics: ..." text format parsed by PushText().
    * Either argument may be empty.
    * @return 0 on success, -1 on error
@@ -219,7 +227,7 @@ public:
   int PushMusicText(const char *style, const char *lyrics);
 
   /**
-   * Trigger music generation (YuE2 only).
+   * Trigger music generation (YuE2 or ACE Music).
    * @return 0 on success, -1 on error
    */
   int GenerateMusic();
@@ -263,7 +271,7 @@ private:
   std::string tts_language_ = "English";
   int tts_seed_ = 42;
 
-  // Music (YuE2) parameters; only applied once the caller sets them, so the
+  // Music (YuE2 or ACE Music) parameters; only applied once the caller sets them, so the
   // model's own defaults survive otherwise.
   MusicParams music_params_;
   bool music_params_set_ = false;

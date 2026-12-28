@@ -110,7 +110,7 @@ struct ggml_tensor;
 typedef struct rs_context_t rs_context_t;
 
 // Task Types
-//   RS_TASK_T2M — text-to-music (YuE2 / Stable Audio 3). Requires a music GGUF;
+//   RS_TASK_T2M — text-to-music (ACE Music / YuE2 / Stable Audio 3). Requires a music GGUF;
 //   rs_init_from_file() rejects the combination otherwise. A music context is
 //   driven either by rs_process() (one blocking call per song) or by
 //   rs_generate_music(); rs_process() on a music context initialized with any
@@ -121,7 +121,7 @@ typedef enum {
   RS_TASK_TTS_OFFLINE,
   RS_TASK_TTS_ONLINE,
   RS_TASK_E2E_SPEECH_LLM,  // End-to-End Speech LLM
-  RS_TASK_T2M              // Text-to-music (YuE2)
+  RS_TASK_T2M              // Text-to-music (YuE2 or ACE Music)
 } rs_task_type_t;
 
 // Model Metadata (read-only information about loaded model)
@@ -253,7 +253,7 @@ RS_API int32_t rs_process(rs_context_t* ctx);
 // Result Retrieval Interface
 // ============================================
 
-// Music generation parameters (YuE2 text-to-music).
+// Music generation parameters (YuE2 or ACE Music).
 // Zeroed fields are invalid: always start from rs_default_music_params().
 typedef struct {
   int32_t seed;                // < 0 = nondeterministic (time-based)
@@ -261,27 +261,26 @@ typedef struct {
   float   top_p;               // AR nucleus sampling (default 0.95)
   int32_t top_k;               // AR top-k (default 100)
   float   repetition_penalty;  // AR repetition penalty (default 1.2)
-  int32_t max_tokens;          // Max AR tokens for the ABC score (default 9000)
-  int32_t ode_steps;           // NAR flow-matching steps (default 32)
+  int32_t max_tokens;          // Music token limit (ACE Music: 25 per second, default 9000)
+  int32_t ode_steps;           // Flow steps (ACE Music: midpoint intervals, default 32)
 } rs_music_params_t;
 
 // Default music generation parameters
 RS_API rs_music_params_t rs_default_music_params(void);
 
-// Set music generation parameters (YuE2 only). Applied by the next
-// rs_generate_music() call. A negative seed keeps the model's current seed.
+// Set music generation parameters (YuE2 or ACE Music). Applied by the next
+// rs_generate_music() call. A negative seed requests model-specific seeding.
 // Returns: RS_OK on success, error code on failure
 RS_API rs_error_t rs_set_music_params(rs_context_t* ctx,
                                       const rs_music_params_t* params);
 
-// Push style + lyrics for music generation (YuE2 only).
-// Equivalent to rs_push_text("style: <style> | lyrics: <lyrics>") without the
-// string-format coupling. Either argument may be NULL/empty.
+// Push style + lyrics for music generation (YuE2 or ACE Music).
+// Either argument may be NULL/empty. For ACE Music, omit lyrics for an instrumental.
 // Returns: RS_OK on success, error code on failure
 RS_API rs_error_t rs_push_music_input(rs_context_t* ctx, const char* style,
                                       const char* lyrics);
 
-// Trigger music generation (YuE2 only, call before rs_get_audio_output).
+// Trigger music generation (YuE2 or ACE Music, call before rs_get_audio_output).
 // Same work as rs_process() on an RS_TASK_T2M context; it is also accepted on a
 // music context initialized with any other task type, so direct callers keep
 // working without changing their init params.
@@ -292,7 +291,7 @@ RS_API rs_error_t rs_generate_music(rs_context_t* ctx);
 // out_pcm: Pointer to internal buffer (do not free)
 // Returns: number of samples available, 0 if none, -1 on error
 // Frames are interleaved when the model is multichannel — see
-// rs_model_meta_t.audio_channels (2 for YuE2 / stable-audio3 music).
+// rs_model_meta_t.audio_channels (2 for ACE Music / YuE2 / stable-audio3 music).
 RS_API int32_t rs_get_audio_output(rs_context_t* ctx, float** out_pcm);
 
 // Get generated text (ASR mode)

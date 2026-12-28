@@ -232,6 +232,7 @@ set(RS_SOURCES
         rapidspeech/src/arch/indextts2.cpp
         rapidspeech/src/arch/indextts2_gpt.cpp
         rapidspeech/src/arch/indextts2_s2mel.cpp
+        rapidspeech/src/arch/ace_music.cpp
         rapidspeech/src/arch/yue2.h
         rapidspeech/src/arch/yue2.cpp
         rapidspeech/src/arch/yue2_ar.cpp
@@ -644,6 +645,14 @@ if (RS_BUILD_CLI)
     add_executable(rs-kws
             examples/kws/rs-kws.cpp
     )
+    # Embed the offline Studio so installed binaries need no web root.
+    set(studio_root "${CMAKE_CURRENT_SOURCE_DIR}/examples/server/studio")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${studio_root}/index.html" "${studio_root}/studio.css" "${studio_root}/studio.js")
+    file(READ "${studio_root}/index.html" STUDIO_HTML)
+    file(READ "${studio_root}/studio.css" STUDIO_CSS)
+    file(READ "${studio_root}/studio.js" STUDIO_JS)
+    configure_file("${studio_root}/assets.h.in" "${CMAKE_CURRENT_BINARY_DIR}/studio_assets.h" @ONLY)
     add_executable(rs-server
             examples/server/rs-server.cpp
     )
@@ -727,6 +736,7 @@ if (RS_BUILD_CLI)
         target_link_libraries(rs-server PRIVATE ws2_32)
     endif()
     target_include_directories(rs-server PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/examples/server
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}/rapidspeech/src/utils
@@ -891,6 +901,7 @@ if (RS_BUILD_TESTS)
     enable_testing()
 
     set(TEST_MODULES
+            ace_music_e2e
             audio_frontend
             dots_scribe_mini
             cosyvoice3_e2e
@@ -980,10 +991,8 @@ if (RS_BUILD_TESTS)
                     COMMAND_EXPAND_LISTS)
             endif()
 
-            # test_cosyvoice3_e2e exits 77 (GNU automake skip convention) when
-            # RS_CV3_E2E_MODEL is unset. Teach ctest to treat that as Skipped
-            # instead of Failed.
-            if (module STREQUAL "cosyvoice3_e2e")
+            # Model-dependent tests use 77 when no local checkpoint is configured.
+            if (module STREQUAL "cosyvoice3_e2e" OR module STREQUAL "ace_music_e2e")
                 set_tests_properties(${test_target} PROPERTIES
                     SKIP_RETURN_CODE 77)
             endif()

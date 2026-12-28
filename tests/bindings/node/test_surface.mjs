@@ -43,7 +43,7 @@ check('module.exports has RapidSpeechKWS', typeof mod.RapidSpeechKWS === 'functi
 check('module.exports has RS_TASK', typeof mod.RS_TASK === 'object' && mod.RS_TASK !== null);
 
 // ── RS_TASK enum ────────────────────────────────────────────────────
-const taskKeys = ['ASR_OFFLINE', 'ASR_ONLINE', 'TTS_OFFLINE', 'TTS_ONLINE'];
+const taskKeys = ['ASR_OFFLINE', 'ASR_ONLINE', 'TTS_OFFLINE', 'TTS_ONLINE', 'T2M'];
 for (const k of taskKeys) {
   check(`RS_TASK.${k} defined`, typeof mod.RS_TASK?.[k] === 'number');
 }
@@ -58,6 +58,7 @@ function requireMethods(Cls, names) {
 
 requireMethods(mod.RapidSpeechWASM, [
   'initAsr', 'initTts', 'free',
+  'initMusic', 'initMounted', 'getAudioChannels', 'setMusicParams', 'generateMusic',
   'pushAudio', 'pushText',
   'pushReferenceAudio', 'pushReferenceText',
   'reset',
@@ -69,6 +70,27 @@ requireMethods(mod.RapidSpeechVAD, [
 requireMethods(mod.RapidSpeechKWS, [
   'free', 'reset', 'pushAudio',
 ]);
+
+// wasm32 pointers above 2 GiB are returned as signed i32 by cwrap.
+// Mock the heap view so the test needs only a handful of samples.
+const highOffset = 0x90000000;
+const music = Object.create(mod.RapidSpeechWASM.prototype);
+Object.assign(music, {
+  _ready: true,
+  _pushMusicInput: () => 0,
+  _generateMusic: async () => 0,
+  _getAudioLen: () => 2,
+  _getAudioPtr: () => highOffset | 0,
+  _mod: { HEAPF32: {
+    length: highOffset / 4 + 2,
+    slice(start, end) {
+      check('music PCM unsigned pointer', start === highOffset / 4 && end === start + 2);
+      return Float32Array.of(0.2, -0.2);
+    },
+  } },
+});
+const samples = await music.generateMusic('piano');
+check('music PCM stereo', samples.length === 2 && samples[0] > 0 && samples[1] < 0);
 
 // ── summary ─────────────────────────────────────────────────────────
 if (fails.length) {

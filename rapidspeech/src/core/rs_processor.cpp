@@ -5,6 +5,7 @@
 #include "arch/xasr.h"
 #if !defined(__EMSCRIPTEN__) || defined(RS_WASM_T2M)
 #include "arch/yue2.h"
+#include "arch/ace_music.h"
 #endif
 #include "ggml-backend.h"
 #include "utils/rs_log.h"
@@ -440,9 +441,14 @@ int RSProcessor::PushMusicText(const char *style, const char *lyrics) {
   if (!model_ || !state_) {
     return -1;
   }
+    if (auto *request = dynamic_cast<ace_music::State *>(state_.get())) {
+        request->style = style ? style : "";
+        request->lyrics = lyrics ? lyrics : "";
+        return 0;
+    }
   auto *yue2_model = dynamic_cast<yue2::YuE2Model *>(model_.get());
   if (!yue2_model) {
-    std::cerr << "[PushMusicText] ERROR: Called on non-YuE2 model\n";
+    std::cerr << "[PushMusicText] ERROR: Unsupported music architecture\n";
     return -1;
   }
   yue2_model->SetMusicInput(style ? style : "", lyrics ? lyrics : "");
@@ -459,10 +465,16 @@ int RSProcessor::GenerateMusic() {
     return -1;
   }
 
+    if (auto *flash = dynamic_cast<ace_music::AceMusicModel *>(model_.get())) {
+        tts_audio_read_pos_ = 0;
+        tts_audio_buf_.clear();
+        tts_audio_buf_ = flash->generate(static_cast<ace_music::State &>(*state_), music_params_, sched_);
+        return tts_audio_buf_.empty() ? -1 : 0;
+    }
   // Cast to YuE2Model to access music generation methods
   auto* yue2_model = dynamic_cast<yue2::YuE2Model*>(model_.get());
   if (!yue2_model) {
-    std::cerr << "[GenerateMusic] ERROR: Called on non-YuE2 model\n";
+    std::cerr << "[GenerateMusic] ERROR: Unsupported music architecture\n";
     return -1;
   }
 

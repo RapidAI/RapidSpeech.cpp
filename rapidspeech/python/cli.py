@@ -544,7 +544,7 @@ def cmd_music(args):
 
     registry = _load_registry()
     # No music model is registered yet, so --model is normally a direct
-    # .gguf path to a YuE2 checkpoint.
+    # .gguf path to a YuE2 or ACE Music V1 Flash checkpoint.
     model_path, _ = _model_path(registry, args.model, "music")
 
     native = _import_native()
@@ -555,8 +555,8 @@ def cmd_music(args):
                                      use_gpu=not args.cpu)
     except Exception as e:
         fail("failed to load music model %s (%s)" % (model_path, e),
-             cause="not a YuE2 checkpoint, corrupt download, or out of memory",
-             next_step="pass a YuE2 GGUF: rapidspeech music -m yue2-3b.gguf -l ...")
+             cause="not a YuE2 or ACE Music V1 Flash checkpoint, corrupt download, or out of memory",
+             next_step="rapidspeech music --model model.gguf --style 'jazz'")
 
     meta = gen.get_model_meta()
     channels = gen.get_channels()
@@ -822,7 +822,7 @@ def build_parser():
     sp.add_argument("--cpu", action="store_true", help="disable GPU")
     sp.set_defaults(func=cmd_speak)
 
-    sp = sub.add_parser("music", help="generate music from lyrics (YuE2)")
+    sp = sub.add_parser("music", help="generate music (YuE2 or ACE Music V1 Flash)")
     sp.add_argument("lyrics", nargs="?", default="",
                     help="song lyrics (or use --lyrics-file)")
     sp.add_argument("-s", "--style", default="melodic instrumental",
@@ -832,14 +832,14 @@ def build_parser():
     sp.add_argument("-o", "--output", default="output.wav",
                     help="output WAV path (default: output.wav)")
     sp.add_argument("--model", default=None,
-                    help="path to a YuE2 .gguf checkpoint (required; no music "
+                    help="path to a YuE2 or ACE Music .gguf checkpoint (required; no music "
                          "model is in the registry yet)")
     sp.add_argument("--seed", type=int, default=-1,
                     help="random seed (-1 = nondeterministic)")
     sp.add_argument("--ode-steps", type=int, default=32,
                     help="NAR flow-matching steps (default: 32)")
     sp.add_argument("--max-tokens", type=int, default=9000,
-                    help="max AR tokens for the ABC score (default: 9000)")
+                    help="music token limit (ACE Music: 25 per second, default: 9000)")
     sp.add_argument("--peak-norm", type=float, default=0.0,
                     help="peak-normalize the output to this level (0 = off)")
     sp.add_argument("--threads", type=int, default=4)
