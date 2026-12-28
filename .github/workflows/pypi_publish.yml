@@ -67,6 +67,15 @@ jobs:
           # both manylinux2014 + CUDA toolkit (nvcc, libs).
           CIBW_MANYLINUX_X86_64_IMAGE: ${{ matrix.backend == 'cuda' && 'sameli/manylinux2014_x86_64_cuda_11.8' || 'manylinux2014' }}
 
+          # ggml loads NVML at runtime, but the CUDA 11.8 image lacks its header.
+          CIBW_BEFORE_ALL_LINUX: |
+            if [ '${{ matrix.backend }}' = 'cuda' ]; then
+              set -e
+              curl -fsSL --retry 3 https://conda.anaconda.org/nvidia/linux-64/cuda-nvml-dev-11.8.86-0.tar.bz2 -o /tmp/nvml.tar.bz2
+              echo "c727d149fe86a7a1ff6fc2af050a30daa418e293a09aa0e12ae3e663342073cc  /tmp/nvml.tar.bz2" | sha256sum -c -
+              tar -xjf /tmp/nvml.tar.bz2 -C /usr/local/cuda/targets/x86_64-linux include/nvml.h
+            fi
+
           # Debug tip: build only for Python 3.9 in debug mode to save time
           CIBW_BUILD: ${{ github.event.inputs.debug_mode == 'true' && 'cp39-*' || '*' }}
 

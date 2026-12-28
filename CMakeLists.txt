@@ -649,9 +649,15 @@ if (RS_BUILD_CLI)
     set(studio_root "${CMAKE_CURRENT_SOURCE_DIR}/examples/server/studio")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${studio_root}/index.html" "${studio_root}/studio.css" "${studio_root}/studio.js")
-    file(READ "${studio_root}/index.html" STUDIO_HTML)
-    file(READ "${studio_root}/studio.css" STUDIO_CSS)
-    file(READ "${studio_root}/studio.js" STUDIO_JS)
+    # Byte arrays avoid MSVC's string literal limit and preserve UTF-8.
+    function(embed_studio_asset filename output)
+        file(READ "${studio_root}/${filename}" data HEX)
+        string(REGEX REPLACE "([0-9a-f][0-9a-f])" "char(0x\\1)," bytes "${data}")
+        set(${output} "${bytes}" PARENT_SCOPE)
+    endfunction()
+    embed_studio_asset(index.html STUDIO_HTML)
+    embed_studio_asset(studio.css STUDIO_CSS)
+    embed_studio_asset(studio.js STUDIO_JS)
     configure_file("${studio_root}/assets.h.in" "${CMAKE_CURRENT_BINARY_DIR}/studio_assets.h" @ONLY)
     add_executable(rs-server
             examples/server/rs-server.cpp

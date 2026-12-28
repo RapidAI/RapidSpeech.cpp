@@ -2,7 +2,7 @@
 
 namespace studio_assets
 {
-constexpr char html[] = R"RS_STUDIO(@STUDIO_HTML@)RS_STUDIO";
-constexpr char css[] = R"RS_STUDIO(@STUDIO_CSS@)RS_STUDIO";
-constexpr char js[] = R"RS_STUDIO(@STUDIO_JS@)RS_STUDIO";
+constexpr char html[] = {@STUDIO_HTML@ 0};
+constexpr char css[] = {@STUDIO_CSS@ 0};
+constexpr char js[] = {@STUDIO_JS@ 0};
 }

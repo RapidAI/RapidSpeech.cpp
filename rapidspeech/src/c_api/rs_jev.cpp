@@ -581,7 +581,10 @@ namespace {
 template<typename T, typename Operation>
 T jev_api(rs_error_info_t *error, rs_error_t fallback, Operation operation) noexcept
 {
-    if (error) *error = {RS_OK, ""};
+    if (error) {
+        error->code = RS_OK;
+        error->message[0] = '\0';
+    }
     auto fail = [error](rs_error_t code, const char *message) {
         if (error) {
             error->code = code;

@@ -130,7 +130,7 @@ jobs:
         if: matrix.backend == 'cuda' && runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libcublas-12-4 libcublas-dev-12-4
+          sudo apt-get install -y libcublas-12-4 libcublas-dev-12-4 cuda-nvml-dev-12-4
 
       - name: Install CUDA toolkit (Windows)
         if: matrix.backend == 'cuda' && runner.os == 'Windows'
