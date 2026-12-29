@@ -140,7 +140,11 @@ jobs:
           method: 'network'
 
       - name: Setup ccache
-        if: runner.os != 'Windows'
+        id: compiler_cache
+        # Intel macOS runners can stall installing ccache. Build directly there.
+        if: runner.os != 'Windows' && matrix.target != 'macos-x64-metal'
+        timeout-minutes: 5
+        continue-on-error: true
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: ${{ matrix.target }}
@@ -149,6 +153,8 @@ jobs:
 
       - name: Configure CMake
         shell: bash
+        env:
+          CACHE_READY: ${{ steps.compiler_cache.outcome == 'success' }}
         run: |
           set -euo pipefail
 
@@ -164,8 +170,11 @@ jobs:
           )
 
           if [ "$RUNNER_OS" != "Windows" ]; then
+            args+=(-DCMAKE_BUILD_TYPE=Release)
+          fi
+
+          if [ "$CACHE_READY" = "true" ]; then
             args+=(
-              -DCMAKE_BUILD_TYPE=Release
               -DCMAKE_C_COMPILER_LAUNCHER=ccache
               -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
             )
@@ -184,7 +193,7 @@ jobs:
               if [ -n "$CUDA_ARCHS" ]; then
                 args+=("-DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCHS}")
               fi
-              if [ "$RUNNER_OS" != "Windows" ]; then
+              if [ "$CACHE_READY" = "true" ]; then
                 args+=(-DCMAKE_CUDA_COMPILER_LAUNCHER=ccache)
               fi
               ;;
