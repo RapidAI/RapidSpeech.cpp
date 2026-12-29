@@ -122,11 +122,11 @@ jobs:
             (cd $tmpdir && zip -qr {wheel} .) &&
             rm -rf $tmpdir &&
             auditwheel repair
-              --exclude libcuda.so.1
-              --exclude libcudart.so.11.0
-              --exclude libcublas.so.11
-              --exclude libcublasLt.so.11
-              -w {dest_dir} {wheel} &&
+            --exclude libcuda.so.1
+            --exclude libcudart.so.11.0
+            --exclude libcublas.so.11
+            --exclude libcublasLt.so.11
+            -w {dest_dir} {wheel} &&
             if [ '${{ matrix.backend }}' = 'cuda' ]; then
               for repaired_wheel in {dest_dir}/*.whl; do
                 tmpdir=$(mktemp -d) &&
